@@ -1,4 +1,4 @@
-tkinter
+# tkinter ships with Python (on Linux: `sudo apt install python3-tk`); it is not a pip package.
+numpy
 matplotlib
-keyboard
-torch # if AI is enabled
+torch  # only needed when the AI seller is enabled (the default)

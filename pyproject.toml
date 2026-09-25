@@ -1,0 +1,30 @@
+[project]
+name = "econsim"
+version = "0.2.0"
+description = "Agent-based economic simulation with a PPO-trained seller"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy", "matplotlib"]
+
+[project.optional-dependencies]
+ai = ["torch"]
+dev = ["pytest", "black", "ruff"]
+
+[project.scripts]
+econsim = "econsim.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["econsim*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.black]
+line-length = 88
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501", "B905"]

@@ -10,76 +10,96 @@ Rather than using fixed heuristics, agents learn their strategies through intera
 
 ## Key Features
 
-- **Agent-Based Economic Simulation:** Individuals provide services with dynamic pricing and supply. Demand emerges from population behavior, and capital and production costs constrain decisions.
-
-- **Reinforcement Learning (PPO):** Actor–Critic architecture using Proximal Policy Optimization with a continuous action space for price and supply adjustments. Reward shaping is based on revenue, demand fulfillment, and sustainability.
-
-- **Adaptive AI Agents:** Agents learn pricing and production strategies over time, balancing exploration and exploitation via entropy regularization. A shared policy is used across multiple services per agent.
-
-- **Real-Time Visualization:** Live graphs display the evolution of price, demand, supply, and balance during the simulation. Visualization can be toggled at runtime.
-
-- **Interactive Simulation Control:** Core economic parameters can be modified via configuration files, and keyboard controls allow switching between visualization modes.
-
-## Technical Stack
-
-Python  
-PyTorch (PPO, Actor–Critic)  
-NumPy  
-Matplotlib  
-Custom entity-based simulation framework  
+- **Agent-Based Economic Simulation:** Individuals provide services with dynamic pricing and supply. Demand emerges from population behavior, and capital and production costs constrain decisions. Countries have their own currencies, floating exchange rates, and import taxes.
+- **Reinforcement Learning (PPO):** Actor–Critic architecture using Proximal Policy Optimization with Generalized Advantage Estimation and a continuous action space for price and supply adjustments. Reward shaping is based on units sold, revenue, demand fulfillment, and sustainability.
+- **Adaptive AI Seller:** One shared policy controls all of the AI's services. Each service is treated as its own trajectory for advantage estimation. The policy persists across episodes and is saved to `data/networks/ppo_agent.pt`.
+- **Real-Time Dashboard:** A single window shows population balance percentiles, plus price, demand, supply, revenue and reward for the AI's services.
+- **Reproducible Runs:** Pass `--seed` to make world generation, market randomness and the policy deterministic.
 
 ## Getting Started
+
 ### Prerequisites
 
-Python 3.x  
-Required packages listed in requirements.txt  
+- Python 3.10+
+- tkinter for the dashboard (bundled with Python on Windows/macOS; `sudo apt install python3-tk` on Linux)
 
 ### Installation
 
-Clone the repository:
-
-`git clone https://github.com/yourusername/EconSimPython.git`
-
-Navigate to the project directory:
-
-`cd EconSimPython`
-
-Install dependencies:
-
-`pip install -r requirements.txt`
+```bash
+git clone https://github.com/SinanAghayev/EconSimPython.git
+cd EconSimPython
+pip install -r requirements.txt
+```
 
 ### Running the Simulation
 
-Run the main simulation loop:
+```bash
+python -m econsim                         # dashboard, runs until you press Q or close the window
+python -m econsim --headless --episodes 20 --seed 1   # train without graphics
+python -m econsim --no-ai                 # rule-based sellers only (no PyTorch needed)
+python -m econsim --help                  # all options
+```
 
-`python main.py`
+The simulation advances in discrete days. Each episode (200 days by default) builds a world. The first episode's world layout is saved to `data/`, and later episodes reuse it unless you pass `--new-world-each-episode`. The PPO checkpoint is loaded at startup (skip with `--fresh`) and saved after every episode.
 
-The simulation progresses in discrete time steps (“days”), updating service prices, supply levels, demand, and agent balances.
+Economic parameters and PPO hyperparameters live in `econsim/config.py` (`SimConfig`, `PPOConfig`). The most common ones are also command-line flags.
 
-Core economic parameters can be adjusted in:
+### Dashboard Controls
 
-`src/data_types/constants.py`
+Press these keys with the dashboard window focused:
 
-### Controls
+| Key | Action |
+|-----|--------|
+| V | Graphs on |
+| B | Graphs off (simulation keeps running, much faster) |
+| S | Slow mode: 1 day per second |
+| A | Full speed |
+| Q | Save and quit (closing the window does the same) |
 
-V — Run simulation with visualization enabled  
-B — Run simulation without graphics
+### Tests
+
+```bash
+pip install pytest
+python -m pytest
+```
+
+## Project Structure
+
+```
+econsim/
+├── __main__.py        CLI entry point (python -m econsim)
+├── config.py          SimConfig and PPOConfig
+├── enums.py           ServiceConsumerType, AgeGroup, Gender
+├── entities/          Currency, Country, Person, Service (domain logic, no global state)
+├── world.py           World: holds all entities of one simulation
+├── generation.py      Builds random worlds or loads them from data/
+├── persistence.py     CSV save/load of world layouts
+├── market.py          Market.step(): one simulated day
+├── simulation.py      Episode loop tying market, agent and dashboard together
+├── controls.py        Runtime switches (graphs, speed, quit)
+├── agents/
+│   ├── ppo.py         Domain-independent PPO agent (ActorCritic, rollout buffer, GAE)
+│   └── ai_seller.py   Observation, action and reward mapping for the AI seller
+└── viz/dashboard.py   Tk + matplotlib live dashboard
+tests/                 pytest suite
+```
 
 ## Learning Outcomes
 
-### This project explores and demonstrates:
+This project explores and demonstrates:
 
-Proximal Policy Optimization with Generalized Advantage Estimation
-Continuous control in economic environments
-Reward shaping for multi-objective optimization
-Designing simulations around interacting economic entities
+- Proximal Policy Optimization with Generalized Advantage Estimation
+- Continuous control in economic environments
+- Reward shaping for multi-objective optimization
+- Designing simulations around interacting economic entities
 
 ## Future Improvements
 
-Multi-agent competition and market dynamics
-Episode termination logic and curriculum learning
-More realistic consumer behavior models
-External market shocks and policy interventions
+- Multi-agent competition and market dynamics
+- Curriculum learning
+- More realistic consumer behavior models and a basket-based CPI
+- External market shocks and policy interventions
+- Keep money spent on investment inside the economy (it currently disappears)
 
 ## Contributing
 

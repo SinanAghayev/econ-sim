@@ -1,0 +1,20 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run EconSim",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "econsim",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "Run EconSim (headless, 1 episode)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "econsim",
+      "args": ["--headless", "--episodes", "1"],
+      "cwd": "${workspaceFolder}"
+    }
+  ]
+}
