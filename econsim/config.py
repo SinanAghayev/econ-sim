@@ -65,6 +65,8 @@ class SimConfig:
     slow_mode: bool = False
     log_every: int = 50
     graph_window: int = 50  # Days of history shown in the dashboard
+    theme: str = "light"  # Dashboard theme: "light" or "dark"
+    save_plots: bool = False  # Save a dashboard PNG after every episode
 
     data_dir: Path = DEFAULT_DATA_DIR
     ppo: PPOConfig = field(default_factory=PPOConfig)

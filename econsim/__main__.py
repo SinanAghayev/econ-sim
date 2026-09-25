@@ -31,6 +31,15 @@ def parse_args(argv: list[str] | None = None) -> SimConfig:
     )
     p.add_argument("--headless", action="store_true", help="run without the dashboard")
     p.add_argument(
+        "--theme", choices=["light", "dark"], default=defaults.theme,
+        help="dashboard colour theme (press T to switch while running)",
+    )  # fmt: skip
+    p.add_argument(
+        "--save-plots", action="store_true",
+        help="save a dashboard PNG to <data-dir>/plots after every episode "
+        "(also works with --headless)",
+    )  # fmt: skip
+    p.add_argument(
         "--slow", action="store_true", help="start in slow mode (1 day per second)"
     )
     p.add_argument("--no-ai", action="store_true", help="disable the PPO seller")
@@ -67,6 +76,8 @@ def parse_args(argv: list[str] | None = None) -> SimConfig:
         days_per_episode=args.days,
         seed=args.seed,
         visualize=not args.headless,
+        theme=args.theme,
+        save_plots=args.save_plots,
         slow_mode=args.slow,
         ai_enabled=not args.no_ai,
         load_checkpoint=not args.fresh,

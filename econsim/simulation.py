@@ -31,11 +31,20 @@ class Simulation:
         self.rng = random.Random(cfg.seed)
         self.controls = RunControls(visualize=cfg.visualize, slow=cfg.slow_mode)
         self.agent = self._create_agent() if cfg.ai_enabled else None
-        self.dashboard = None
+        self.dashboard = None  # Live window, or a headless snapshotter
         if cfg.visualize:
             from econsim.viz.dashboard import Dashboard
 
-            self.dashboard = Dashboard(self.controls, cfg.graph_window)
+            self.dashboard = Dashboard(
+                self.controls,
+                cfg.graph_window,
+                theme=cfg.theme,
+                export_dir=cfg.data_dir / "exports",
+            )
+        elif cfg.save_plots:
+            from econsim.viz.snapshot import Snapshotter
+
+            self.dashboard = Snapshotter(cfg.graph_window, theme=cfg.theme)
 
     def _create_agent(self):
         # Imported lazily so the simulation runs without PyTorch when AI is off.
@@ -93,7 +102,13 @@ class Simulation:
             seller = AISeller(world.ai_person, self.agent, cfg)
 
         if self.dashboard is not None:
-            self.dashboard.reset(world, seller, episode)
+            self.dashboard.reset(
+                world,
+                seller,
+                episode,
+                cfg.days_per_episode,
+                self.agent.episode_rewards if self.agent is not None else None,
+            )
 
         log.info("Episode %d started", episode)
         last_day = cfg.days_per_episode - 1
@@ -109,10 +124,11 @@ class Simulation:
                 self.dashboard.update(day)
             if day % cfg.log_every == 0:
                 self._log_day(day, world, seller)
+            self._wait_while_paused()
             if self.controls.quit:
                 break
             if self.controls.slow:
-                time.sleep(1)
+                self._wait(1.0)
 
         result = EpisodeResult(
             episode=episode,
@@ -131,7 +147,32 @@ class Simulation:
             self.agent.episode_rewards.append(seller.episode_reward)
             self.agent.save(cfg.checkpoint_path)
         persistence.save_world(world, cfg.data_dir)
+
+        if self.dashboard is not None:
+            if hasattr(self.dashboard, "refresh"):
+                self.dashboard.refresh()  # Learning curve gained a point
+            if cfg.save_plots:
+                path = cfg.data_dir / "plots" / f"episode_{episode:04d}.png"
+                self.dashboard.save_snapshot(path)
+                log.info("Snapshot saved to %s", path)
         return result
+
+    # --- Waiting without freezing the window -----------------------------------------
+
+    def _idle(self) -> None:
+        if self.dashboard is not None and hasattr(self.dashboard, "idle"):
+            self.dashboard.idle()
+        else:
+            time.sleep(0.03)
+
+    def _wait_while_paused(self) -> None:
+        while self.controls.paused and not self.controls.quit:
+            self._idle()
+
+    def _wait(self, seconds: float) -> None:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and not self.controls.quit:
+            self._idle()
 
     @staticmethod
     def _log_day(day: int, world: World, seller) -> None:

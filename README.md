@@ -13,8 +13,10 @@ Rather than using fixed heuristics, agents learn their strategies through intera
 - **Agent-Based Economic Simulation:** Individuals provide services with dynamic pricing and supply. Demand emerges from population behavior, and capital and production costs constrain decisions. Countries have their own currencies, floating exchange rates, and import taxes.
 - **Reinforcement Learning (PPO):** Actor–Critic architecture using Proximal Policy Optimization with Generalized Advantage Estimation and a continuous action space for price and supply adjustments. Reward shaping is based on units sold, revenue, demand fulfillment, and sustainability.
 - **Adaptive AI Seller:** One shared policy controls all of the AI's services. Each service is treated as its own trajectory for advantage estimation. The policy persists across episodes and is saved to `data/networks/ppo_agent.pt`.
-- **Real-Time Dashboard:** A single window shows population balance percentiles, plus price, demand, supply, revenue and reward for the AI's services.
+- **Live Dashboard:** One window with a KPI strip and synchronized charts: the AI seller's balance against its country's residents, a cross-episode learning curve, and price, demand, supply, revenue and reward per service. Includes light/dark themes, hover crosshairs with tooltips, pause, and PNG/CSV export.
 - **Reproducible Runs:** Pass `--seed` to make world generation, market randomness and the policy deterministic.
+
+![Dashboard](docs/dashboard.png)
 
 ## Getting Started
 
@@ -37,6 +39,8 @@ pip install -r requirements.txt
 python -m econsim                         # dashboard, runs until you press Q or close the window
 python -m econsim --headless --episodes 20 --seed 1   # train without graphics
 python -m econsim --no-ai                 # rule-based sellers only (no PyTorch needed)
+python -m econsim --theme dark            # start the dashboard in dark mode
+python -m econsim --headless --save-plots # save a dashboard PNG per episode to data/plots/
 python -m econsim --help                  # all options
 ```
 
@@ -50,11 +54,14 @@ Press these keys with the dashboard window focused:
 
 | Key | Action |
 |-----|--------|
-| V | Graphs on |
-| B | Graphs off (simulation keeps running, much faster) |
-| S | Slow mode: 1 day per second |
-| A | Full speed |
+| Space / P | Pause or resume. While paused, hover any chart to inspect a day |
+| V / B | Graphs on / off (the simulation keeps running, much faster) |
+| S / A | Slow mode (1 day per second) / full speed |
+| T | Switch between light and dark theme |
+| E | Export the current charts as PNG plus the data as CSV to `data/exports/` |
 | Q | Save and quit (closing the window does the same) |
+
+Hovering a chart shows a crosshair on every time chart at once. The hovered chart also gets a tooltip with that day's values. Each line ends in a dot labelled with its latest value.
 
 ### Tests
 
@@ -80,7 +87,13 @@ econsim/
 ├── agents/
 │   ├── ppo.py         Domain-independent PPO agent (ActorCritic, rollout buffer, GAE)
 │   └── ai_seller.py   Observation, action and reward mapping for the AI seller
-└── viz/dashboard.py   Tk + matplotlib live dashboard
+└── viz/
+    ├── model.py       What is charted: rolling histories and KPIs (no GUI code)
+    ├── figure.py      Draws the model on a matplotlib figure (window or PNG)
+    ├── dashboard.py   Tk window: embedding, keys, hover, export
+    ├── snapshot.py    Headless PNG snapshots (--save-plots)
+    ├── theme.py       Light/dark colour tokens (colour-blind-checked palette)
+    └── formatting.py  Compact number formatting (1.28K, 4.2M)
 tests/                 pytest suite
 ```
 

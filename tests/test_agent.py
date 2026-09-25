@@ -75,3 +75,9 @@ def test_ai_services_track_previous_price(cfg):
     prices = [s.price for s in seller.services]
     seller.act()
     assert [s.previous_price for s in seller.services] == prices
+
+
+def test_headless_run_saves_episode_plots(cfg):
+    cfg.save_plots = True
+    Simulation(cfg).run()
+    assert (cfg.data_dir / "plots" / "episode_0000.png").exists()
