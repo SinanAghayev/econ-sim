@@ -62,7 +62,7 @@ def read_people_from_file():
             else:
                 person = Person(row["name"], age_group, gender, country)
 
-            person.demandedServices = [(0, 0)] * constants.SERVICE_COUNT
+            person.service_demand_state = [(0, 0)] * constants.SERVICE_COUNT
             data_collections.all_people.append(person)
 
 
@@ -79,7 +79,7 @@ def read_services_from_file():
                 price,
                 initial_supply=10,
                 seller=seller,
-                customer_type=consumer_type,
+                consumer_type=consumer_type,
             )
             data_collections.all_services.append(service)
 

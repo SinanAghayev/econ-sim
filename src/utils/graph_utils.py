@@ -7,7 +7,7 @@ from src.data_types.graph_state import graph_apps, graph_roots, graph_update_lis
 
 def initialize_new_graph(update_function, size, title=""):
     root = tk.Tk()
-    g = RealTimeGraph(root, size, title)
+    g = RealTimeGraph(root, size, title, title)
 
     graph_roots.append(root)
     graph_apps.append(g)

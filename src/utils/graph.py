@@ -11,7 +11,8 @@ import numpy as np
 class RealTimeGraph:
     graph_count = 0
 
-    def __init__(self, master, size, title=""):
+    def __init__(self, master, size, title="", plot_title="Real-time Graph"):
+        self.plot_title = plot_title
         self.master = master
         self.master.title(title)
 
@@ -47,7 +48,7 @@ class RealTimeGraph:
             x = [self.data[i][j][1] for j in range(len(self.data[i]))]
             y = [self.data[i][j][0] for j in range(len(self.data[i]))]
             self.ax.plot(x, y, label=i)
-        self.ax.set_title("Real-time Graph")
+        self.ax.set_title(self.plot_title)
         self.canvas.draw()
 
 

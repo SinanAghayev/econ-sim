@@ -27,6 +27,7 @@ def episode(i):
     print(f"Episode {i} started")
 
     p = data_collections.all_people[0]
+
     # Balance of people
     graph_utils.initialize_new_graph(
         lambda: [
@@ -36,6 +37,7 @@ def episode(i):
         constants.PEOPLE_COUNT,
         "People Balance",
     )
+
     # Prices of services of given person
     graph_utils.initialize_new_graph(
         lambda: [
@@ -63,6 +65,7 @@ def episode(i):
         len(data_collections.all_people[show_index].provided_services),
         "Service Supply",
     )
+    """
     # Count of recently bought services of given person
     graph_utils.initialize_new_graph(
         lambda: [
@@ -71,7 +74,7 @@ def episode(i):
         ],
         len(data_collections.all_people[show_index].provided_services),
         "Service Bought Recently Count",
-    )
+    )"""
     # Revenues from services of given person
     graph_utils.initialize_new_graph(
         lambda: [
@@ -87,12 +90,12 @@ def episode(i):
     )
     initialize_new_graph(
         lambda: [c.inflation for c in allCountries], COUNTRY_COUNT, "Country Inflation"
-    )"""
+    )
     graph_utils.initialize_new_graph(
         lambda: [c.value for c in data_collections.all_currencies],
         constants.COUNTRY_COUNT,
         "Currency Value",
-    )
+    )"""
 
     agent = data_collections.all_people[0]
 
