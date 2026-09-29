@@ -1,8 +1,7 @@
 """All tunable parameters in one place.
 
-Replaces the old ``constants.py`` / ``config.py`` modules, which were mutated at
-runtime as global state. A ``SimConfig`` instance is created once (usually from
-the command line) and passed explicitly to everything that needs it.
+``SimConfig`` covers world size and the run loop; ``EconomyConfig`` holds the
+economic model's parameters; ``PPOConfig`` holds the learning agent's.
 """
 
 from __future__ import annotations
@@ -31,30 +30,121 @@ class PPOConfig:
 
 
 @dataclass
+class EconomyConfig:
+    """Parameters of the economic model. Money amounts are in "wage units":
+    the starting daily wage is ``base_wage`` in every country."""
+
+    # --- Calendar -------------------------------------------------------------
+    period_days: int = 30  # Statistics, wages and monetary policy update per period
+    days_per_year: int = 360
+
+    # --- Production -------------------------------------------------------------
+    base_wage: float = 100.0  # Starting daily wage (same nominal level everywhere)
+    productivity_range: tuple[float, float] = (
+        0.8,
+        6.0,
+    )  # Units per worker-day, per product
+    firm_efficiency_spread: float = 0.2  # Firms differ by ±20% within a product
+    country_productivity_range: tuple[float, float] = (0.8, 1.2)  # By prosperity
+
+    # --- Households -------------------------------------------------------------
+    consume_of_income: float = 0.9  # Share of expected income spent per day
+    consume_of_excess_wealth: float = 0.03  # Share of wealth above target spent per day
+    buffer_days: float = 30.0  # Target savings, in days of income
+    initial_wealth_spread: tuple[float, float] = (
+        0.6,
+        1.4,
+    )  # Starting savings, × target
+    choice_price_sensitivity: float = (
+        4.0  # Logit weight on log price when choosing sellers
+    )
+    price_income_sensitivity: float = (
+        1.0  # Want falls as exp(-k × price / daily income)
+    )
+    taste_noise: float = 0.25  # Personal variation of product tastes
+    daily_taste_noise: float = 0.2  # Day-to-day variation of wanting a product
+    income_smoothing: float = 0.1  # EMA weight of today's income in expected income
+
+    # --- Firms -------------------------------------------------------------------
+    target_inventory_days: float = 5.0
+    initial_markup: float = 1.3
+    min_markup: float = 0.95
+    max_markup: float = 3.0
+    markup_step: float = 0.02  # Markup change per repricing when over/under-stocked
+    reprice_probability: float = 0.15  # Chance per day that a firm reviews its price
+    max_price_step: float = 0.03  # Max price move per repricing
+    cash_reserve_days: float = 10.0  # Cash kept for wages before paying dividends
+    dividend_rate: float = 0.1  # Share of excess cash paid to the owner per day
+    initial_cash_days: float = 30.0  # Starting working capital, in days of wage bill
+    restart_capital_days: float = (
+        10.0  # Owner re-invests this many days of wages into an idle firm
+    )
+    restart_owner_share: float = 0.5  # ...but at most this share of the owner's savings
+    max_hire_rate: float = 0.1  # Max workforce change per day (at least one worker)
+    sales_smoothing: float = 0.2  # EMA weight of today's sales
+
+    # --- Labour --------------------------------------------------------------------
+    gov_employment_share: float = (
+        0.12  # Target share of the labour force in government jobs
+    )
+    initial_unemployment: float = 0.06
+    natural_unemployment: float = 0.06
+    wage_unemployment_sensitivity: float = (
+        0.3  # Per period, per unit of unemployment gap
+    )
+    wage_indexation: float = 0.8  # Share of the inflation trend passed into wages
+    max_wage_step: float = 0.05  # Max wage rise per period
+    max_wage_cut: float = 0.01  # Max wage cut per period (wages are sticky downwards)
+
+    # --- Government ----------------------------------------------------------------
+    income_tax: float = 0.10  # Flat tax on wages and dividends
+    max_tariff: float = 0.3  # Import tariffs are drawn per product in [0, max]
+    gov_purchase_rate: float = 0.05  # Share of spare cash spent on goods per day
+    gov_reserve_days: float = 20.0  # Gov cash kept for wages before buying goods
+    gov_initial_cash_days: float = 30.0
+    gov_max_units_per_product: int = 5  # Per day
+
+    # --- Central bank ----------------------------------------------------------------
+    inflation_target: float = 0.02  # Annual
+    initial_money_growth: float = 0.02  # Annual
+    policy_sensitivity: float = 1.5  # Extra money growth per unit of inflation gap
+    max_money_growth: float = 0.15  # Annual
+
+    # --- Foreign exchange ----------------------------------------------------------------
+    fx_reserve_share: float = (
+        0.1  # Dealer's starting stock of each currency (share of M)
+    )
+    fx_flow_speed: float = (
+        0.01  # Daily value change per unit of net selling (share of turnover)
+    )
+    fx_stock_speed: float = (
+        0.0005  # Daily value change per unit of dealer stock imbalance
+    )
+    fx_max_daily_move: float = 0.005
+    fx_min_value: float = 0.01  # Floor on a currency's value (start = 1)
+
+
+@dataclass
 class SimConfig:
-    """Parameters for world generation, market rules and the run loop."""
+    """World size, AI settings and the run loop."""
 
     # --- World size -------------------------------------------------------
     country_count: int = 4
-    people_count: int = 500
-    service_count: int = 500
-    ai_service_count: int = 3  # The first N services belong to person 0
-
-    # --- Economy ----------------------------------------------------------
-    initial_price_ceiling: float = 500  # Max starting price of a service
-    min_price: float = 1
-    max_price: float = 100_000
+    people_count: int = 600
+    service_count: int = 80  # Firms, including the AI's
+    product_count: int = 25
+    ai_service_count: int = 3
+    ai_min_competitors: int = 2  # Rule-based rivals in each of the AI's products
     max_prosperity: int = 20
-    initial_supply: int = 10
-    money_printing_rate: float = 0.1  # Share of money supply printed per interval
 
-    # --- AI action scaling (action in [-1, 1] -> change per day) ------------
-    max_price_change: float = 100
-    max_supply_change: float = 30
+    # --- AI action scaling ---------------------------------------------------
+    max_price_change: float = 0.10  # Max price change per day (fraction)
+    max_output_multiplier: float = 3.0  # Output target from sales/3 to sales*3
+    ai_price_bounds: tuple[float, float] = (0.2, 10.0)  # Price range, × unit cost
 
     # --- Run loop -----------------------------------------------------------
-    days_per_episode: int = 200
-    interval: int = 1  # Days between currency / price updates
+    days_per_episode: int = 500
+    warmup_days: int = 180  # Days simulated before each episode so the economy settles
     episodes: int = 0  # 0 = run until stopped
     seed: int | None = None
     ai_enabled: bool = True
@@ -64,11 +154,12 @@ class SimConfig:
     visualize: bool = True
     slow_mode: bool = False
     log_every: int = 50
-    graph_window: int = 50  # Days of history shown in the dashboard
+    graph_window: int = 120  # Days of history shown in the dashboard
     theme: str = "light"  # Dashboard theme: "light" or "dark"
     save_plots: bool = False  # Save a dashboard PNG after every episode
 
     data_dir: Path = DEFAULT_DATA_DIR
+    economy: EconomyConfig = field(default_factory=EconomyConfig)
     ppo: PPOConfig = field(default_factory=PPOConfig)
 
     @property

@@ -68,13 +68,54 @@ def test_policy_persists_and_learns_across_episodes(cfg):
     assert (cfg.data_dir / "people.csv").exists()
 
 
-def test_ai_services_track_previous_price(cfg):
+def test_ai_actions_move_prices_and_targets(cfg):
     sim = Simulation(cfg)
     world = sim.build_episode_world(0)
-    seller = AISeller(world.ai_person, sim.agent, cfg)
+    seller = AISeller(world.ai_person, sim.agent, cfg, world)
     prices = [s.price for s in seller.services]
     seller.act()
     assert [s.previous_price for s in seller.services] == prices
+    low, high = cfg.ai_price_bounds
+    for s in seller.services:
+        assert low * s.unit_cost - 1e-9 <= s.price <= high * s.unit_cost + 1e-9
+        assert s.target_workers >= 0
+    assert seller.observe().shape == (cfg.ai_service_count, AISeller.STATE_DIM)
+
+
+def test_ai_firms_skip_rule_based_decisions(cfg):
+    import random
+
+    from econsim.market import Market
+
+    sim = Simulation(cfg)
+    world = sim.build_episode_world(0)
+    market = Market(world, cfg, random.Random(0))
+    for s in world.ai_person.owned:
+        s.markup = 99.0  # A rule-based review would clamp this
+    market.step(0)
+    assert all(s.markup == 99.0 for s in world.ai_person.owned)
+
+
+def test_reward_includes_profit(cfg):
+    sim = Simulation(cfg)
+    world = sim.build_episode_world(0)
+    seller = AISeller(world.ai_person, sim.agent, cfg, world)
+    s = seller.services[0]
+    s.revenue_today, s.wage_cost_today = 0.0, 0.0
+    base = seller.reward(s)
+    s.revenue_today = s.previous_revenue  # no change bonus either way
+    s.wage_cost_today = -10 * s.country.wage  # artificial profit of 10 days' wages
+    assert seller.reward(s) > base
+
+
+def test_old_checkpoint_is_backed_up_not_loaded(tmp_path):
+    old = PPOAgent(8, 2, PPOConfig())  # The pre-v2 agent saw 8 inputs
+    path = tmp_path / "ppo_agent.pt"
+    old.save(path)
+    new = PPOAgent(AISeller.STATE_DIM, AISeller.ACTION_DIM, PPOConfig())
+    assert not new.load(path)
+    assert not path.exists()
+    assert (tmp_path / "ppo_agent.state8.pt").exists()
 
 
 def test_headless_run_saves_episode_plots(cfg):

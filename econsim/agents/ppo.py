@@ -126,26 +126,79 @@ def compute_gae(
     return returns, advantages
 
 
+class RunningMeanStd:
+    """Running mean and variance (parallel/Welford update), for normalisation."""
+
+    def __init__(self, shape: tuple[int, ...] = ()) -> None:
+        self.mean = np.zeros(shape, dtype=np.float64)
+        self.var = np.ones(shape, dtype=np.float64)
+        self.count = 1e-4
+
+    def update(self, batch: np.ndarray) -> None:
+        batch = np.asarray(batch, dtype=np.float64)
+        if batch.ndim == len(self.mean.shape):
+            batch = batch[None]
+        b_mean, b_var, b_count = batch.mean(axis=0), batch.var(axis=0), batch.shape[0]
+        delta = b_mean - self.mean
+        total = self.count + b_count
+        self.mean = self.mean + delta * b_count / total
+        m2 = (
+            self.var * self.count
+            + b_var * b_count
+            + delta**2 * self.count * b_count / total
+        )
+        self.var = m2 / total
+        self.count = total
+
+    @property
+    def std(self) -> np.ndarray:
+        return np.sqrt(self.var) + 1e-8
+
+    def normalize(self, x: np.ndarray, clip: float = 5.0) -> np.ndarray:
+        return np.clip((x - self.mean) / self.std, -clip, clip)
+
+    def state_dict(self) -> dict:
+        return {
+            "mean": self.mean.tolist(),
+            "var": self.var.tolist(),
+            "count": self.count,
+        }
+
+    def load_state_dict(self, state: dict) -> None:
+        self.mean = np.asarray(state["mean"], dtype=np.float64)
+        self.var = np.asarray(state["var"], dtype=np.float64)
+        self.count = float(state["count"])
+
+
 class PPOAgent:
     def __init__(self, state_dim: int, action_dim: int, cfg: PPOConfig) -> None:
         self.cfg = cfg
+        self.state_dim = state_dim
         self.policy = ActorCritic(state_dim, action_dim)
         self.optimizer = optim.Adam(self.policy.parameters(), lr=cfg.learning_rate)
         self.buffer = RolloutBuffer()
         self.episode_rewards: list[float] = []
+        self.obs_rms = RunningMeanStd((state_dim,))
+        self.profit_rms = RunningMeanStd()  # Scale of the profit reward term
 
     # --- Acting -----------------------------------------------------------------
 
+    def _normalize(self, states: np.ndarray, update: bool) -> torch.Tensor:
+        if update:
+            self.obs_rms.update(states)
+        return torch.as_tensor(self.obs_rms.normalize(states), dtype=torch.float32)
+
     @torch.no_grad()
     def act(self, states: np.ndarray) -> ActionBatch:
-        obs = torch.as_tensor(states, dtype=torch.float32)
+        """Sample actions for raw observations (normalised with running stats)."""
+        obs = self._normalize(states, update=True)
         dist, values = self.policy.distribution(obs)
         actions = dist.sample()
         return ActionBatch(obs, actions, dist.log_prob(actions).sum(-1), values)
 
     @torch.no_grad()
     def value(self, states: np.ndarray) -> torch.Tensor:
-        _, _, values = self.policy(torch.as_tensor(states, dtype=torch.float32))
+        _, _, values = self.policy(self._normalize(states, update=False))
         return values
 
     def remember(self, batch: ActionBatch, rewards: np.ndarray, done: bool) -> None:
@@ -243,6 +296,9 @@ class PPOAgent:
                 "policy_state_dict": self.policy.state_dict(),
                 "optimizer_state_dict": self.optimizer.state_dict(),
                 "episode_rewards": self.episode_rewards,
+                "state_dim": self.state_dim,
+                "obs_rms": self.obs_rms.state_dict(),
+                "profit_rms": self.profit_rms.state_dict(),
             },
             path,
         )
@@ -253,8 +309,23 @@ class PPOAgent:
             log.info("No checkpoint at %s, starting fresh", path)
             return False
         checkpoint = torch.load(path, map_location="cpu")
+        saved_dim = checkpoint["policy_state_dict"]["shared.0.weight"].shape[1]
+        if saved_dim != self.state_dim:
+            backup = path.with_name(f"{path.stem}.state{saved_dim}{path.suffix}")
+            if not backup.exists():
+                path.replace(backup)
+            log.warning(
+                "Checkpoint %s expects %d inputs but the agent now sees %d; moved it "
+                "to %s and starting fresh",
+                path, saved_dim, self.state_dim, backup.name,
+            )  # fmt: skip
+            return False
         self.policy.load_state_dict(checkpoint["policy_state_dict"])
         self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         self.episode_rewards = list(checkpoint.get("episode_rewards", []))
+        if "obs_rms" in checkpoint:
+            self.obs_rms.load_state_dict(checkpoint["obs_rms"])
+        if "profit_rms" in checkpoint:
+            self.profit_rms.load_state_dict(checkpoint["profit_rms"])
         log.info("Model loaded from %s", path)
         return True

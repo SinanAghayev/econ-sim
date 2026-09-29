@@ -29,6 +29,11 @@ def parse_args(argv: list[str] | None = None) -> SimConfig:
     p.add_argument(
         "--seed", type=int, default=None, help="random seed for reproducible runs"
     )
+    p.add_argument(
+        "--warmup", type=int, default=defaults.warmup_days,
+        help="days simulated before each episode so the economy settles",
+    )  # fmt: skip
+    p.add_argument("--products", type=int, default=defaults.product_count)
     p.add_argument("--headless", action="store_true", help="run without the dashboard")
     p.add_argument(
         "--theme", choices=["light", "dark"], default=defaults.theme,
@@ -74,6 +79,8 @@ def parse_args(argv: list[str] | None = None) -> SimConfig:
     return SimConfig(
         episodes=args.episodes,
         days_per_episode=args.days,
+        warmup_days=args.warmup,
+        product_count=args.products,
         seed=args.seed,
         visualize=not args.headless,
         theme=args.theme,

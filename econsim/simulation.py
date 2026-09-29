@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 class EpisodeResult:
     episode: int
     days: int
-    ai_balance: float | None
+    ai_wealth: float | None
     ai_reward: float | None
 
 
@@ -93,13 +93,13 @@ class Simulation:
         cfg = self.cfg
         world = self.build_episode_world(episode)
         market = Market(world, cfg, self.rng)
-        market.evaluate_demand()
+        market.warm_up(cfg.warmup_days)
 
         seller = None
         if self.agent is not None and world.ai_person is not None:
             from econsim.agents.ai_seller import AISeller
 
-            seller = AISeller(world.ai_person, self.agent, cfg)
+            seller = AISeller(world.ai_person, self.agent, cfg, world)
 
         if self.dashboard is not None:
             self.dashboard.reset(
@@ -133,13 +133,13 @@ class Simulation:
         result = EpisodeResult(
             episode=episode,
             days=day + 1,
-            ai_balance=seller.person.balance if seller else None,
+            ai_wealth=seller.wealth if seller else None,
             ai_reward=seller.episode_reward if seller else None,
         )
         log.info(
-            "Episode %d finished: AI balance=%s, total reward=%s",
+            "Episode %d finished: AI wealth=%s, total reward=%s",
             episode,
-            _fmt(result.ai_balance),
+            _fmt(result.ai_wealth),
             _fmt(result.ai_reward),
         )
 
@@ -176,13 +176,15 @@ class Simulation:
 
     @staticmethod
     def _log_day(day: int, world: World, seller) -> None:
-        ai = world.ai_person
-        if ai is None:
-            log.info("Day %d", day)
+        macro = "  ".join(
+            f"{c.name}: π={c.stats.inflation:+.1%} u={c.stats.unemployment:.1%}"
+            for c in world.countries
+        )
+        if seller is None:
+            log.info("Day %d  %s", day, macro)
             return
-        stats = seller.last_update_stats if seller else {}
-        extra = ", ".join(f"{k}={v:.3f}" for k, v in stats.items())
-        log.info("Day %d: AI balance=%.2f %s", day, ai.balance, extra)
+        stats = ", ".join(f"{k}={v:.3f}" for k, v in seller.last_update_stats.items())
+        log.info("Day %d: AI wealth=%.0f  %s  %s", day, seller.wealth, macro, stats)
 
 
 def _fmt(value: float | None) -> str:

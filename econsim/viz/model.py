@@ -61,6 +61,7 @@ class DashboardModel:
         self._kpi_prev: dict[str, float] = {}
         self._kpi_sampler: Callable[[], dict[str, float]] = dict
         self.watched_name = ""
+        self._home_country = ""
         self.day = -1
 
     # --- Setup ------------------------------------------------------------------
@@ -79,83 +80,86 @@ class DashboardModel:
         self.has_agent = seller is not None
         self.day = -1
 
-        watched = world.people[0]
-        self.watched_name = watched.name
-        services = watched.provided_services
-        service_names = [s.name for s in services]
-        service_colors: list[ColorRole] = list(range(len(services)))
-        cumulative = [0.0] * len(services)
+        currencies = world.currencies
+        countries = world.countries
+        country_names = [c.name for c in countries]
+        country_colors: list[ColorRole] = [c.currency.id for c in countries]
 
+        if seller is not None:
+            watched = seller.person
+            self.watched_name = f"{watched.name} (AI)"
+        else:
+            watched = next((p for p in world.people if not p.owned), world.people[0])
+            self.watched_name = watched.name
         country = watched.country
-        residents = [p for p in world.people if p.country is country]
+        residents = [p for p in country.residents if not p.owned]
 
         def balances() -> list[float]:
-            # Compared within one country, so no noisy currency conversion.
+            # Compared within one country, so no currency conversion is needed.
+            own = seller.wealth if seller is not None else watched.balance
             p10, median, p90 = np.percentile(
                 [p.balance for p in residents], [10, 50, 90]
             )
-            return [watched.balance, float(median), float(p10), float(p90)]
+            return [own, float(median), float(p10), float(p90)]
 
-        def per_service(attr: str) -> Callable[[], list[float]]:
-            return lambda: [float(getattr(s, attr)) for s in services]
+        def per_country(fn: Callable) -> Callable[[], list[float]]:
+            return lambda: [fn(c) for c in countries]
 
-        def cumulative_reward() -> list[float]:
-            if seller is not None and len(seller.last_rewards) == len(services):
-                for i, reward in enumerate(seller.last_rewards):
-                    cumulative[i] += reward
-            return list(cumulative)
-
-        ai_label = f"{watched.name} (AI)" if seller else watched.name
-        currencies = world.currencies
-        countries = world.countries
+        ai_label = f"{self.watched_name} wealth" if seller else self.watched_name
         self.panels = [
             PanelSpec(
                 "balance",
-                f"Balance vs {country.name} residents ({country.currency.name}, log scale)",
-                [ai_label, "Median resident", "p10", "p90"],
+                f"{'Wealth' if seller else 'Balance'} vs {country.name} households "
+                f"({country.currency.name}, log scale)",
+                [ai_label, "Median household", "p10", "p90"],
                 [ACCENT, MUTED, MUTED, MUTED],
                 kind="balance",
                 log_scale=True,
                 sampler=balances,
-            ),
-            PanelSpec("price", "Price", service_names, service_colors,
-                      sampler=per_service("price")),
-            PanelSpec("demand", "Demand (people wanting it)", service_names,
-                      service_colors, sampler=per_service("demand")),
-            PanelSpec("supply", "Supply before sales", service_names, service_colors,
-                      sampler=per_service("supply_before_sales")),
-            PanelSpec("revenue", "Revenue per day", service_names, service_colors,
-                      sampler=per_service("revenue")),
+            )
+        ]
+        macro = [
+            PanelSpec("inflation", "Inflation (%, last 12 months)", country_names, country_colors,
+                      sampler=per_country(lambda c: 100 * c.stats.inflation)),
+            PanelSpec("unemployment", "Unemployment (%)", country_names, country_colors,
+                      sampler=per_country(lambda c: 100 * c.stats.unemployment)),
+            PanelSpec("fx", "Currency value (exchange-rate index)",
+                      [c.name for c in currencies], list(range(len(currencies))),
+                      sampler=lambda: [c.value for c in currencies]),
         ]  # fmt: skip
         if seller is not None:
-            self.panels.append(
-                PanelSpec("reward", "Cumulative reward this episode", service_names,
-                          service_colors, sampler=cumulative_reward)
-            )  # fmt: skip
+            services = seller.services
+            names = [f"{s.product.name}" for s in services]
+            colors: list[ColorRole] = list(range(len(services)))
+
+            def price_gap() -> list[float]:
+                out = []
+                for s in services:
+                    rival = seller.competitor_price(s)
+                    out.append(100 * (s.price / rival - 1) if rival else 0.0)
+                return out
+
+            self.panels += [
+                PanelSpec("ai_price", "AI price vs rivals' average (%)", names, colors,
+                          sampler=price_gap),
+                PanelSpec("ai_share", "AI market share (%)", names, colors,
+                          sampler=lambda: [100 * s.market_share for s in services]),
+                PanelSpec("ai_profit", "AI profit per day", names, colors,
+                          sampler=lambda: [s.profit_today for s in services]),
+                *macro,
+            ]  # fmt: skip
         else:
-            self.panels.append(
-                PanelSpec("sold", "Units sold per day", service_names, service_colors,
-                          sampler=per_service("sold_today"))
-            )  # fmt: skip
-        self.panels.append(
-            PanelSpec(
-                "currency",
-                "Currency value (demand ÷ supply)",
-                [c.name for c in currencies],
-                list(range(len(currencies))),
-                sampler=lambda: [c.value for c in currencies],
-            )
-        )
-        if seller is None:
-            self.panels.append(
-                PanelSpec(
-                    "inflation",
-                    "Inflation (%)",
-                    [c.name for c in countries],
-                    [c.currency.id for c in countries],
-                    sampler=lambda: [c.inflation for c in countries],
-                )
-            )
+            self.panels += [
+                PanelSpec("cpi", "Consumer price index", country_names, country_colors,
+                          sampler=per_country(lambda c: c.stats.cpi)),
+                *macro,
+                PanelSpec("money", "Money growth set by central bank (%/yr)", country_names,
+                          country_colors, sampler=per_country(lambda c: 100 * c.money_growth)),
+                PanelSpec("gdp", "GDP (last period, local currency)", country_names,
+                          country_colors, sampler=per_country(lambda c: c.stats.gdp)),
+                PanelSpec("wage", "Daily wage (local currency)", country_names, country_colors,
+                          sampler=per_country(lambda c: c.wage)),
+            ]  # fmt: skip
 
         self.days.clear()
         self.values = {
@@ -164,17 +168,24 @@ class DashboardModel:
         }
 
         def kpi_sampler() -> dict[str, float]:
-            return {
-                "balance": watched.balance,
-                "revenue": sum(s.revenue for s in services),
-                "sold": float(sum(s.sold_today for s in services)),
-                "market_sold": float(sum(s.sold_today for s in world.services)),
-                "reward": sum(seller.last_rewards) if seller else 0.0,
-                "episode_reward": seller.episode_reward if seller else 0.0,
+            values = {
+                "market_sold": float(sum(s.sales_today for s in world.services)),
+                "inflation": country.stats.inflation,
+                "unemployment": country.stats.unemployment,
             }
+            if seller is not None:
+                values.update(
+                    wealth=seller.wealth,
+                    profit=sum(s.profit_today for s in seller.services),
+                    sold=float(sum(s.sales_today for s in seller.services)),
+                    reward=sum(seller.last_rewards),
+                    episode_reward=seller.episode_reward,
+                )
+            return values
 
         self._kpi_sampler = kpi_sampler
         self._kpi_now, self._kpi_prev = {}, {}
+        self._home_country = country.name
 
     # --- Recording ------------------------------------------------------------------
 
@@ -186,7 +197,7 @@ class DashboardModel:
                 self.values[panel.key][name].append(value)
         self._kpi_prev = self._kpi_now
         self._kpi_now = self._kpi_sampler()
-        self._kpi_now["median"] = self.values["balance"]["Median resident"][-1]
+        self._kpi_now["median"] = self.values["balance"]["Median household"][-1]
 
     def series(self, key: str, name: str) -> list[float]:
         return list(self.values[key][name])
@@ -203,13 +214,13 @@ class DashboardModel:
                 caption=f"Episode {self.episode}",
                 meter=progress,
             ),
-            self._pct_tile(f"{self.watched_name} balance", "balance", now, prev),
-            self._pct_tile("Revenue today", "revenue", now, prev),
-            self._abs_tile("Units sold today", "sold", now, prev),
         ]
         if self.has_agent:
             reward_today = now.get("reward")
-            tiles.append(
+            tiles += [
+                self._pct_tile("AI wealth", "wealth", now, prev),
+                self._abs_tile("AI profit today", "profit", now, prev),
+                self._abs_tile("AI units sold today", "sold", now, prev),
                 Kpi(
                     "Episode reward",
                     compact(now.get("episode_reward")),
@@ -219,12 +230,26 @@ class DashboardModel:
                         else f"{signed(reward_today)} today"
                     ),
                     delta_good=None if reward_today is None else reward_today >= 0,
-                )
-            )
+                ),
+            ]
         else:
-            tiles.append(self._abs_tile("Market sales today", "market_sold", now, prev))
-        tiles.append(self._pct_tile("Median resident balance", "median", now, prev))
+            tiles += [
+                self._pct_tile("Median household balance", "median", now, prev),
+                self._abs_tile("Units sold today (world)", "market_sold", now, prev),
+                self._rate_tile(f"Unemployment, {self._home_country}", "unemployment", now,
+                                caption="Natural rate 6%"),
+            ]  # fmt: skip
+        tiles.append(
+            self._rate_tile(f"Inflation, {self._home_country}", "inflation", now,
+                            caption="Target 2% a year")
+        )  # fmt: skip
         return tiles
+
+    @staticmethod
+    def _rate_tile(label: str, key: str, now: dict, caption: str) -> Kpi:
+        value = now.get(key)
+        text = "—" if value is None else f"{100 * value:.1f}%"
+        return Kpi(label, text, caption=caption)
 
     @staticmethod
     def _pct_tile(label: str, key: str, now: dict, prev: dict) -> Kpi:

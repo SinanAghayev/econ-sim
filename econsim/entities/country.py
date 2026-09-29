@@ -1,83 +1,57 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from econsim.enums import ServiceConsumerType
+from econsim.stats import CountryStats
 
 if TYPE_CHECKING:
     from econsim.entities.currency import Currency
+    from econsim.entities.person import Person
+    from econsim.entities.product import Product
     from econsim.entities.service import Service
+    from econsim.ledger import Account
 
 
 @dataclass(eq=False)
 class Country:
-    """A country with its own currency, government budget and import taxes.
+    """A country: its currency, government, central bank policy and statistics.
 
     Attributes:
-        prosperity: Between 1 and ``max_prosperity``; scales citizens' wealth.
-        balance: Government budget, in the country's currency.
-        exports: Net exports (sales abroad minus purchases).
-        import_taxes: Service id -> tax rate charged on imported services.
-        services: Services that originate from this country.
+        prosperity: 1..max_prosperity; richer countries are more productive.
+        productivity_factor: Multiplies the productivity of domestic firms.
+        wage: Daily wage (private and government jobs), in local currency.
+        government: The government's account (taxes in, wages and purchases out).
+        tariffs: Product id -> import tariff rate.
+        money_growth: Central bank's annual money growth rate.
     """
 
     name: str
     currency: Currency = field(repr=False)
     prosperity: int
-    balance: float
+    productivity_factor: float
+    wage: float
+    government: Account = field(repr=False)
     id: int = -1
-    gdp: float = 0.0
-    inflation: float = 0.0
-    exports: float = 0.0
-    import_taxes: dict[int, float] = field(default_factory=dict, repr=False)
-    services: list[Service] = field(default_factory=list, repr=False)
+    tariffs: dict[int, float] = field(default_factory=dict, repr=False)
+    money_growth: float = 0.0
+    residents: list[Person] = field(default_factory=list, repr=False)
+    firms: list[Service] = field(default_factory=list, repr=False)
+    gov_workers: list[Person] = field(default_factory=list, repr=False)
+    stats: CountryStats = field(default_factory=CountryStats, repr=False)
 
-    def import_tax_for(self, service: Service) -> float:
-        """Tax rate on ``service``. Domestic services are not taxed."""
-        if service.origin_country is self:
+    def tariff_on(self, service: Service) -> float:
+        if service.country is self:
             return 0.0
-        return self.import_taxes.get(service.id, 0.0)
+        return self.tariffs.get(service.product.id, 0.0)
 
-    def try_buying(self, services: Iterable[Service]) -> None:
-        """The government buys one unit of every service it may buy and can afford."""
-        for service in services:
-            if service.consumer_type is ServiceConsumerType.REGULAR:
-                continue
-            if service.supply < 1:
-                continue
-            self.buy(service)
+    def tariff_on_product(self, product: Product) -> float:
+        return self.tariffs.get(product.id, 0.0)
 
-    def buy(self, service: Service) -> bool:
-        price_local = service.price_in(self.currency)
-        if price_local > self.balance:
-            return False
+    @property
+    def labour_force(self) -> list[Person]:
+        return [p for p in self.residents if p.in_labour_force]
 
-        if service.origin_country is not self:
-            self.gdp -= price_local
-        self.balance -= price_local
-        self.currency.demand -= price_local
-
-        service.record_sale()
-        return True
-
-    def print_money(self, rate: float) -> None:
-        """Increase the money supply by ``rate`` and give it to the government."""
-        issued = self.currency.supply * rate
-        self.balance += issued
-        self.currency.supply += issued
-        self.currency.adjust_value()
-
-    def calculate_inflation(self) -> None:
-        """Simple CPI: percentage change of the summed price of domestic services.
-
-        TODO: A real CPI would use a basket of what people buy, not only
-        domestically produced services.
-        """
-        current_cpi = sum(s.price for s in self.services)
-        previous_cpi = sum(s.previous_price for s in self.services)
-        if previous_cpi == 0:
-            self.inflation = 0.0
-        else:
-            self.inflation = (current_cpi - previous_cpi) / previous_cpi * 100
+    @property
+    def gov_wage_bill(self) -> float:
+        return self.wage * len(self.gov_workers)

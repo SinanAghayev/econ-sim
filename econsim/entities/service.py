@@ -4,130 +4,160 @@ import random
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from econsim.enums import AgeGroup, Gender, ServiceConsumerType
-
 if TYPE_CHECKING:
+    from econsim.config import EconomyConfig
     from econsim.entities.country import Country
     from econsim.entities.currency import Currency
     from econsim.entities.person import Person
+    from econsim.entities.product import Product
+    from econsim.ledger import Account
 
 
 @dataclass(eq=False)
 class Service:
-    """A service sold by a person, priced in the seller's country's currency.
+    """A firm: one owner's offering of a product, priced in the owner's currency.
+
+    Output is ``workers × productivity`` per day, so the cost of one unit is
+    ``wage / productivity``. Revenue goes to the firm's own account, which pays
+    wages and then dividends to the owner.
 
     Attributes:
-        base_price: Starting price. Rule-based sellers set their price relative to it.
-        supply: Units currently available.
-        demand: Number of people currently demanding the service.
-        new_supply: Units a rule-based seller produces when restocking.
-        cost_of_new_supply: Cost per unit of new supply.
-        age_preference / gender_preference: How much each group likes it (0-1).
-        revenue: Revenue earned today; ``previous_revenue`` is yesterday's.
-        sold_today: Units sold today.
-        supply_before_sales: Supply at the start of today, before sales.
+        inventory: Units in stock.
+        target_workers: Workforce the firm is moving towards (set by its pricing
+            and production rules, or by the AI for agent-controlled firms).
+        attempts_today: Purchase attempts today, including those that found the
+            shelf empty (``unmet_today``). This is the firm's measured demand.
     """
 
     name: str
-    seller: Person = field(repr=False)
-    consumer_type: ServiceConsumerType
-    base_price: float
-    supply: int
-    new_supply: float
-    cost_of_new_supply: float
-    age_preference: dict[AgeGroup, float] = field(repr=False)
-    gender_preference: dict[Gender, float] = field(repr=False)
+    product: Product = field(repr=False)
+    owner: Person = field(repr=False)
+    account: Account = field(repr=False)
+    productivity: float
+    price: float
+    markup: float
     id: int = -1
-    demand: int = 0
-    price: float = field(init=False)
+    inventory: int = 0
+    workers: list[Person] = field(default_factory=list, repr=False)
+    target_workers: int = 0
+    output_carry: float = 0.0
     previous_price: float = field(init=False)
-    revenue: float = 0.0
+
+    # Today's activity
+    supply_before_sales: int = 0
+    sales_today: int = 0
+    attempts_today: int = 0
+    unmet_today: int = 0
+    revenue_today: float = 0.0
+    wage_cost_today: float = 0.0
     previous_revenue: float = 0.0
-    sold_today: int = 0
+    previous_wage_cost: float = 0.0
+
+    # Smoothed history
+    sales_ema: float = 0.0
+    attempts_ema: float = 0.0
+    market_share: float = 0.0
     total_sold: int = 0
-    supply_before_sales: int = field(init=False)
 
     def __post_init__(self) -> None:
-        self.price = self.base_price
-        self.previous_price = self.base_price
-        self.supply_before_sales = self.supply
+        self.previous_price = self.price
 
-    # --- Derived properties -------------------------------------------------
+    # --- Derived --------------------------------------------------------------
 
     @property
-    def origin_country(self) -> Country:
-        return self.seller.country
+    def country(self) -> Country:
+        return self.owner.country
 
     @property
     def currency(self) -> Currency:
-        return self.seller.country.currency
+        return self.owner.country.currency
 
     @property
     def agent_controlled(self) -> bool:
-        """True if an external agent (the PPO seller) sets price and supply."""
-        return self.seller.agent_controlled
+        return self.owner.agent_controlled
 
-    def price_in(self, currency: Currency) -> float:
-        return self.price * self.currency.exchange_rate[currency]
+    @property
+    def unit_cost(self) -> float:
+        return self.country.wage / self.productivity
 
-    # --- Daily bookkeeping -----------------------------------------------------
+    @property
+    def cash(self) -> float:
+        return self.account.balance
+
+    @property
+    def expected_demand(self) -> float:
+        """Smoothed sales plus half the unmet attempts (some of those buyers
+        were served by a rival on their second try)."""
+        return self.sales_ema + 0.5 * max(self.attempts_ema - self.sales_ema, 0.0)
+
+    @property
+    def profit_today(self) -> float:
+        return self.revenue_today - self.wage_cost_today
+
+    # --- Daily cycle ------------------------------------------------------------
 
     def start_day(self) -> None:
-        self.supply_before_sales = self.supply
-        self.previous_revenue = self.revenue
-        self.revenue = 0.0
-        self.sold_today = 0
+        self.previous_revenue = self.revenue_today
+        self.previous_wage_cost = self.wage_cost_today
+        self.sales_today = self.attempts_today = self.unmet_today = 0
+        self.revenue_today = self.wage_cost_today = 0.0
+
+    def produce(self) -> None:
+        output = len(self.workers) * self.productivity + self.output_carry
+        units = int(output)
+        self.output_carry = output - units
+        self.inventory += units
+        self.supply_before_sales = self.inventory
 
     def record_sale(self) -> None:
-        """Apply the effects of one unit being sold (payment already taken from the buyer)."""
-        self.seller.balance += self.price
-        self.currency.demand += self.price
-        self.origin_country.exports += self.price
-        self.origin_country.gdp += self.price
-
-        self.supply -= 1
-        self.revenue += self.price
-        self.sold_today += 1
+        self.inventory -= 1
+        self.sales_today += 1
+        self.attempts_today += 1
         self.total_sold += 1
+        self.revenue_today += self.price
 
-    # --- Rule-based seller behaviour ----------------------------------------
+    def record_stockout(self) -> None:
+        self.attempts_today += 1
+        self.unmet_today += 1
 
-    def adjust_price(
-        self, rng: random.Random, min_price: float, max_price: float
-    ) -> None:
-        """Occasionally move the price towards what supply and demand suggest."""
-        if rng.random() < 0.1:
-            self.previous_price = self.price
-            if self.demand == 0:
-                self.price *= 0.99
-            elif self.supply > 0:
-                self.price = self.base_price * (self.demand / self.supply)
-        self.price = min(max(self.price, min_price), max_price)
+    def end_day(self, eco: EconomyConfig, product_sales: int) -> None:
+        alpha = eco.sales_smoothing
+        self.sales_ema += alpha * (self.sales_today - self.sales_ema)
+        self.attempts_ema += alpha * (self.attempts_today - self.attempts_ema)
+        share = self.sales_today / product_sales if product_sales else 0.0
+        self.market_share += alpha * (share - self.market_share)
 
-    def reprice_supply_cost(self, rng: random.Random) -> None:
-        self.cost_of_new_supply = random_supply_cost(rng, self.price)
+    # --- Rule-based decisions -----------------------------------------------------
 
-    def adjust_supply(self) -> None:
-        """Restock when demand exceeds supply; invest when it far exceeds it."""
-        if self.supply * 2 < self.demand:
-            self.invest()
-        if self.supply < self.demand:
-            self.supply += int(self.new_supply)
+    def set_price(self, new_price: float) -> None:
+        self.previous_price = self.price
+        self.price = max(new_price, 1e-6)
 
-    def invest(self) -> None:
-        """Pay to increase future production capacity by 10%.
+    def review_price(self, rng: random.Random, eco: EconomyConfig) -> None:
+        """Sticky markup pricing: occasionally nudge the markup on unit cost
+        down when stock piles up and up when shelves run empty."""
+        if rng.random() >= eco.reprice_probability:
+            return
+        stock_days = self.inventory / max(self.expected_demand, 0.5)
+        if stock_days > 1.25 * eco.target_inventory_days:
+            self.markup *= 1 - eco.markup_step
+        elif stock_days < 0.75 * eco.target_inventory_days:
+            self.markup *= 1 + eco.markup_step
+        self.markup = min(max(self.markup, eco.min_markup), eco.max_markup)
 
-        TODO: The money paid here leaves the economy entirely.
-        """
-        investment_cost = self.new_supply * self.price
-        if self.seller.balance > investment_cost:
-            self.seller.balance -= investment_cost
-            self.new_supply *= 1.1
+        target = self.markup * self.unit_cost
+        step = eco.max_price_step
+        self.set_price(
+            min(max(target, self.price * (1 - step)), self.price * (1 + step))
+        )
 
-
-def random_supply_cost(rng: random.Random, price: float) -> float:
-    """Cost of producing one more unit: roughly the price, never below 1.
-
-    TODO: Needs a more realistic model.
-    """
-    return rng.uniform(max(price - 5, 1), price + 5)
+    def plan_workforce(self, eco: EconomyConfig) -> None:
+        """Aim to produce expected demand and restore the target inventory."""
+        expected = max(self.expected_demand, 0.5)
+        stock_gap = eco.target_inventory_days * expected - self.inventory
+        desired_output = max(0.0, expected + stock_gap / eco.target_inventory_days)
+        workers = round(desired_output / self.productivity)
+        # A going concern keeps at least one worker unless it is drowning in stock.
+        if self.inventory < 2 * eco.target_inventory_days * expected:
+            workers = max(workers, 1)
+        self.target_workers = workers

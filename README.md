@@ -10,10 +10,14 @@ Rather than using fixed heuristics, agents learn their strategies through intera
 
 ## Key Features
 
-- **Agent-Based Economic Simulation:** Individuals provide services with dynamic pricing and supply. Demand emerges from population behavior, and capital and production costs constrain decisions. Countries have their own currencies, floating exchange rates, and import taxes.
-- **Reinforcement Learning (PPO):** Actor–Critic architecture using Proximal Policy Optimization with Generalized Advantage Estimation and a continuous action space for price and supply adjustments. Reward shaping is based on units sold, revenue, demand fulfillment, and sustainability.
-- **Adaptive AI Seller:** One shared policy controls all of the AI's services. Each service is treated as its own trajectory for advantage estimation. The policy persists across episodes and is saved to `data/networks/ppo_agent.pt`.
-- **Live Dashboard:** One window with a KPI strip and synchronized charts: the AI seller's balance against its country's residents, a cross-episode learning curve, and price, demand, supply, revenue and reward per service. Includes light/dark themes, hover crosshairs with tooltips, pause, and PNG/CSV export.
+- **Agent-Based Economy:** Households work, earn, save and shop. Firms pay wages to produce, set prices as a markup on cost and compete with other firms selling the same product. Some products are crowded and some have a single seller. Governments tax, hire and buy, and central banks steer money growth towards an inflation target. Countries trade through a currency market with floating exchange rates. Every unit of money is tracked in a ledger. See [docs/ECONOMY.md](docs/ECONOMY.md) for the full model.
+- **Reinforcement Learning (PPO):** Actor–Critic architecture using Proximal Policy Optimization with Generalized Advantage Estimation and a continuous action space for price and output decisions. The reward combines shaping terms (units sold, revenue trend, stock) with a profit term. Observations are expressed in real terms and normalised with running statistics.
+- **Adaptive AI Seller:** One shared policy runs the AI's three firms. Each firm competes with at least two rule-based rivals selling the same product, which gives a built-in baseline for its skill. The AI follows the same rules as every other firm. Each firm is its own trajectory for advantage estimation. The policy persists across episodes and is saved to `data/networks/ppo_agent.pt`.
+- **Live Dashboard:** One window with a KPI strip and synchronized charts:
+  - with the AI: its wealth against households, a cross-episode learning curve, its price against rivals, its market share and profit, plus inflation, unemployment and exchange rates
+  - without the AI: the price index, money growth, GDP and wages
+
+  Includes light/dark themes, hover crosshairs with tooltips, pause, and PNG/CSV export.
 - **Reproducible Runs:** Pass `--seed` to make world generation, market randomness and the policy deterministic.
 
 ![Dashboard](docs/dashboard.png)
@@ -44,9 +48,16 @@ python -m econsim --headless --save-plots # save a dashboard PNG per episode to 
 python -m econsim --help                  # all options
 ```
 
-The simulation advances in discrete days. Each episode (200 days by default) builds a world. The first episode's world layout is saved to `data/`, and later episodes reuse it unless you pass `--new-world-each-episode`. The PPO checkpoint is loaded at startup (skip with `--fresh`) and saved after every episode.
+The simulation advances in discrete days, with statistics and policy updates every 30-day period. Each episode builds a world and runs a 180-day warm-up (`--warmup`) so the economy settles before the AI takes over. Then it runs 500 days (`--days`). The first episode's world layout is saved to `data/`, and later episodes reuse it unless you pass `--new-world-each-episode`. The PPO checkpoint is loaded at startup (skip with `--fresh`) and saved after every episode.
 
-Economic parameters and PPO hyperparameters live in `econsim/config.py` (`SimConfig`, `PPOConfig`). The most common ones are also command-line flags.
+Parameters live in `econsim/config.py`:
+- `SimConfig`: world size and the run loop
+- `EconomyConfig`: the economic model
+- `PPOConfig`: the agent
+
+The most common ones are also command-line flags (`--people`, `--services`, `--products`, `--countries`, …).
+
+> **Upgrading from before economy v2:** world files in `data/` from older versions can't be loaded. Run once without `--from-file` to generate a new world. An older `ppo_agent.pt` saw 8 inputs; it is renamed to `ppo_agent.state8.pt` and training starts fresh.
 
 ### Dashboard Controls
 
@@ -75,13 +86,19 @@ python -m pytest
 ```
 econsim/
 ├── __main__.py        CLI entry point (python -m econsim)
-├── config.py          SimConfig and PPOConfig
-├── enums.py           ServiceConsumerType, AgeGroup, Gender
-├── entities/          Currency, Country, Person, Service (domain logic, no global state)
-├── world.py           World: holds all entities of one simulation
+├── config.py          SimConfig, EconomyConfig and PPOConfig
+├── enums.py           ConsumerType, Job, AgeGroup, Gender
+├── entities/          Currency, Country, Product, Person (household), Service (firm)
+├── ledger.py          Accounts; money moves only by mint, burn and transfer
+├── fx.py              Currency dealer and exchange rates
+├── households.py      Budgets, product choice and choosing among sellers
+├── labour.py          Wages, dividends, hiring and firing
+├── government.py      Government purchases, central bank, wage setting
+├── stats.py           CPI, inflation, GDP, unemployment per period
+├── world.py           World: all entities, the ledger and the FX market
 ├── generation.py      Builds random worlds or loads them from data/
 ├── persistence.py     CSV save/load of world layouts
-├── market.py          Market.step(): one simulated day
+├── market.py          Market.step(): one simulated day (and the warm-up)
 ├── simulation.py      Episode loop tying market, agent and dashboard together
 ├── controls.py        Runtime switches (graphs, speed, quit)
 ├── agents/
@@ -108,11 +125,11 @@ This project explores and demonstrates:
 
 ## Future Improvements
 
-- Multi-agent competition and market dynamics
+- Multi-agent competition (several learning sellers)
 - Curriculum learning
-- More realistic consumer behavior models and a basket-based CPI
+- A useful role for government workers (public services), households and ages that matter for work
+- Banks: deposits, loans and interest rates
 - External market shocks and policy interventions
-- Keep money spent on investment inside the economy (it currently disappears)
 
 ## Contributing
 

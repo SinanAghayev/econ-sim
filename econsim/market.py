@@ -1,59 +1,101 @@
-"""One simulated day of market activity (formerly ``update_utils``)."""
+"""One simulated day of the whole economy."""
 
 from __future__ import annotations
 
 import random
+from collections import defaultdict
 
+from econsim import government, households, labour
 from econsim.config import SimConfig
 from econsim.world import World
 
 
 class Market:
+    """Runs the daily cycle. Agent-controlled firms are skipped in the
+    pricing and workforce-planning steps; their agent sets those beforehand.
+
+    Order of a day:
+        1. Exchange rates update; firms produce with yesterday's workforce.
+        2. The central bank mints new money for the government.
+        3. Households shop, then governments buy.
+        4. Wages (taxed), then dividends, are paid.
+        5. Firms review prices and plan their workforce; hiring and firing.
+        6. At the end of each period: CPI, GDP, monetary policy, wages.
+    """
+
     def __init__(self, world: World, cfg: SimConfig, rng: random.Random) -> None:
         self.world = world
         self.cfg = cfg
+        self.eco = cfg.economy
         self.rng = rng
-
-    def evaluate_demand(self) -> None:
-        for person in self.world.people:
-            person.evaluate_services(self.world.services, self.rng)
-
-    def update_exchange_rates(self) -> None:
-        """Rate from A to B is ``demand(A) / demand(B)``, or 1 if B has no demand."""
-        for currency in self.world.currencies:
-            for other in self.world.currencies:
-                rate = currency.demand / other.demand if other.demand > 0 else 1.0
-                currency.exchange_rate[other] = max(rate, 0.0)
+        self.day = -1
 
     def step(self, day: int) -> None:
-        """Advance the market one day.
+        world, eco, rng = self.world, self.eco, self.rng
+        self.day = day
 
-        Agent-controlled people and services are skipped here; their
-        decisions are made by the agent before ``step`` is called.
-        """
-        world, rng = self.world, self.rng
+        world.fx.update_rates()
+        for firm in world.services:
+            firm.start_day()
+            firm.produce()
+        government.mint_new_money(world, eco)
 
-        self.evaluate_demand()
-        self.update_exchange_rates()
+        menus = households.build_menus(world, eco)
+        households.households_shop(world, menus, eco, rng)
+        government.governments_buy(world, eco, rng)
 
-        for service in world.services:
-            service.start_day()
+        product_sales: dict[int, int] = defaultdict(int)
+        for firm in world.services:
+            product_sales[firm.product.id] += firm.sales_today
+        for firm in world.services:
+            firm.end_day(eco, product_sales[firm.product.id])
+
+        labour.pay_wages(world, eco)
+        labour.pay_dividends(world, eco)
+
+        for firm in world.services:
+            if not firm.agent_controlled:
+                firm.review_price(rng, eco)
+                firm.plan_workforce(eco)
+        labour.recapitalise(world, eco)
+        labour.adjust_employment(world, eco, rng)
 
         for person in world.people:
-            if not person.agent_controlled:
-                person.act(world.services, rng)
-
+            person.end_day(eco)
         for country in world.countries:
-            country.try_buying(world.services)
+            country.stats.unemployment = labour.unemployment_rate(country)
 
-        if day % self.cfg.interval == 0:
-            for country in world.countries:
-                country.calculate_inflation()
-            for country in world.countries:
-                country.print_money(self.cfg.money_printing_rate)
-            for service in world.services:
-                if service.agent_controlled:
-                    continue
-                service.adjust_price(rng, self.cfg.min_price, self.cfg.max_price)
-                service.reprice_supply_cost(rng)
-                service.adjust_supply()
+        if (day + 1) % eco.period_days == 0:
+            self.close_period((day + 1) // eco.period_days)
+
+    def warm_up(self, days: int) -> None:
+        """Run the economy for ``days`` before the episode starts, so it has
+        settled from its starting guesses. Any AI firms follow the rule-based
+        behaviour meanwhile. Statistics restart afterwards."""
+        ai = self.world.ai_person
+        if ai is not None:
+            ai.agent_controlled = False
+        for day in range(days):
+            self.step(day)
+        if ai is not None:
+            ai.agent_controlled = True
+        for country in self.world.countries:
+            country.stats.rebase()
+        for firm in self.world.services:
+            firm.total_sold = 0
+
+    def close_period(self, period: int) -> None:
+        eco = self.eco
+        for country in self.world.countries:
+            unemployment = labour.unemployment_rate(country)
+            country.stats.close_period(
+                period,
+                eco.days_per_year,
+                eco.period_days,
+                unemployment,
+                country.wage,
+                country.currency.supply,
+                country.money_growth,
+            )
+            government.monetary_policy(country, eco)
+            government.update_wage(country, eco, unemployment)

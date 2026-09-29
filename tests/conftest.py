@@ -9,10 +9,12 @@ from econsim.generation import generate_world
 @pytest.fixture
 def cfg(tmp_path) -> SimConfig:
     return SimConfig(
-        people_count=40,
-        service_count=30,
+        people_count=150,
+        service_count=24,
+        product_count=8,
         country_count=3,
-        days_per_episode=12,
+        days_per_episode=40,
+        warmup_days=30,
         episodes=1,
         seed=123,
         visualize=False,

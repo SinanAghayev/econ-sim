@@ -26,7 +26,6 @@ def test_percent_change_handles_zero():
 
 def _run(world, cfg, recorder, days=6):
     market = Market(world, cfg, random.Random(0))
-    market.evaluate_demand()
     for day in range(days):
         market.step(day)
         recorder.record(day) if hasattr(recorder, "record") else recorder.update(day)
@@ -34,6 +33,7 @@ def _run(world, cfg, recorder, days=6):
 
 def test_model_records_rolling_history(cfg, world):
     model = DashboardModel(window=4)
+    world.ai_person.agent_controlled = False
     model.reset(world, None, episode=0, days_per_episode=cfg.days_per_episode)
     _run(world, cfg, model, days=6)
 
