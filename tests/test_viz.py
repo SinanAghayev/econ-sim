@@ -53,3 +53,60 @@ def test_snapshot_renders_png(cfg, world, tmp_path):
     path = tmp_path / "plots" / "snap.png"
     snapshot.save_snapshot(path)
     assert path.stat().st_size > 10_000
+
+
+def _recorded_model(world, cfg, days=10):
+    model = DashboardModel(window=30)
+    world.ai_person.agent_controlled = False
+    model.reset(world, None, 0, cfg.days_per_episode, None, cfg.economy)
+    _run(world, cfg, model, days=days)
+    return model
+
+
+def test_every_object_can_be_described_and_charted(cfg, world):
+    model = _recorded_model(world, cfg)
+    tracker = model.tracker
+    for kind in ("country", "currency", "product", "firm", "person"):
+        key = next(k for k in tracker.entities if k[0] == kind)
+        rows = tracker.describe(key)
+        assert rows and rows[0][0] == "Type"
+        for _, _, link in rows:
+            assert link is None or link in tracker.entities
+        specs = model.inspect_specs(key)
+        assert specs
+        for spec in specs:
+            for name in spec.series:
+                assert len(model.series(spec.key, name)) == len(model.days)
+
+
+def test_chart_selection_and_series_lookup(cfg, world):
+    model = _recorded_model(world, cfg)
+    assert [p.key for p in model.panels][:2] == ["balance", "cpi"]
+    model.set_selected(["gdp", "inflation"])
+    assert [p.key for p in model.panels] == ["inflation", "gdp"]  # Catalog order
+    assert model.entity_for_series(world.countries[1].name) == ("country", 1)
+    assert model.entity_for_series("Median household") is None
+
+
+def test_figure_modes_render(cfg, world, tmp_path):
+    from econsim.viz.figure import DashboardFigure
+    from econsim.viz.theme import LIGHT
+
+    model = _recorded_model(world, cfg)
+    figure = DashboardFigure(model, LIGHT)
+    figure.render()
+    assert figure.mode == "grid" and len(figure.panels) == len(model.panels)
+    figure.show_focus("unemployment")
+    figure.render()
+    assert [p.spec.key for p in figure.panels] == ["unemployment"]
+    firm = world.services[0]
+    figure.show_inspect(("firm", firm.id))
+    figure.render()
+    assert all(p.spec.key.startswith("entity:firm") for p in figure.panels)
+    line = next(iter(figure.panels[0].lines.values()))
+    assert figure.series_at(line) == "Price"
+    model.set_selected([])
+    figure.show_grid()
+    figure.render()
+    assert figure.panels == []
+    figure.save(tmp_path / "empty.png")

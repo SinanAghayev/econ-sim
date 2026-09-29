@@ -71,6 +71,12 @@ class DashboardFigure:
         self.hover_ax: Axes | None = None
         self.hover_episode: int | None = None
         self._layout_key = None
+        # What the main area shows: the chart grid, one chart, or one object.
+        self.mode = "grid"
+        self.focus_key: str | None = None
+        self.inspect_key: tuple[str, int] | None = None
+        self._line_series: dict[Line2D, str] = {}  # For click-to-inspect
+        self._empty_text: Text | None = None
 
     # --- Construction ---------------------------------------------------------------
 
@@ -85,45 +91,93 @@ class DashboardFigure:
             return self.theme.muted
         return self.theme.series(int(role))
 
-    def build(self) -> None:
-        t, fig, model = self.theme, self.figure, self.model
+    # --- What to show ---------------------------------------------------------------
+
+    def show_grid(self) -> None:
+        self.mode, self.focus_key, self.inspect_key = "grid", None, None
+
+    def show_focus(self, key: str) -> None:
+        self.mode, self.focus_key = "focus", key
+
+    def show_inspect(self, entity_key: tuple[str, int]) -> None:
+        self.mode, self.inspect_key = "inspect", entity_key
+
+    def panel_key_at(self, ax: Axes) -> str | None:
+        if ax is self.learning_ax:
+            return "learning"
+        return next((p.spec.key for p in self.panels if p.ax is ax), None)
+
+    def series_at(self, artist) -> str | None:
+        """The series name of a clicked line, if it is one."""
+        return self._line_series.get(artist)
+
+    def _current_specs(self) -> list[PanelSpec]:
+        model = self.model
+        tracker = model.tracker
+        if self.mode == "inspect" and tracker and self.inspect_key in tracker.entities:
+            return model.inspect_specs(self.inspect_key)
+        if self.mode == "focus" and self.focus_key in model.catalog:
+            return [model.catalog[self.focus_key]]
+        self.mode = "grid"
+        return model.panels
+
+    def _signature(self, specs: list[PanelSpec]) -> tuple:
+        return (
+            self.theme.name,
+            self.mode,
+            tuple((s.key, tuple(s.series)) for s in specs),
+            self.model.has_agent,
+        )
+
+    # --- Construction ---------------------------------------------------------------
+
+    def build(self, specs: list[PanelSpec] | None = None) -> None:
+        t, fig = self.theme, self.figure
+        specs = self._current_specs() if specs is None else specs
         fig.clear()
         fig.set_facecolor(t.page)
         self.panels, self.kpis = [], []
+        self._line_series = {}
+        self.learning_ax = None
         self.hover_day = self.hover_episode = self.hover_ax = None
 
+        placements, cols = _place(specs)
+        rows = placements[-1][0] + 1 if placements else 1
         grid = fig.add_gridspec(
-            4, 3, height_ratios=[0.46, 1, 1, 1],
-            left=0.045, right=0.985, top=0.975, bottom=0.05,
-            hspace=0.6, wspace=0.2,
+            rows + 1, cols, height_ratios=[0.155 * rows + 0.01] + [1] * rows,
+            left=0.045, right=0.985, top=0.975, bottom=0.05 if rows > 1 else 0.08,
+            hspace=0.6 if rows > 1 else 0.35, wspace=0.2,
         )  # fmt: skip
         self._build_kpis(fig.add_subplot(grid[0, :]))
 
-        cells = [grid[r, c] for r in (2, 3) for c in range(3)]
-        specs = list(model.panels)
-        balance_spec = specs.pop(0)
-        if model.has_agent:
-            self.learning_ax = fig.add_subplot(grid[1, 2])
-        else:
-            self.learning_ax = None
-            cells.insert(0, grid[1, 2])
+        self._empty_text = None
+        if not specs:
+            self._empty_text = fig.text(
+                0.5, 0.45, "No charts selected. Pick some in the Charts tab.",
+                ha="center", va="center", color=t.muted, fontsize=12,
+            )  # fmt: skip
 
-        balance_ax = fig.add_subplot(grid[1, 0:2])
-        self.panels.append(self._build_panel(balance_spec, balance_ax))
-        for spec, cell in zip(specs, cells):
-            ax = fig.add_subplot(cell, sharex=balance_ax)
-            self.panels.append(self._build_panel(spec, ax))
+        anchor = None
+        bottom_row = {}
+        for row, col, span in placements:
+            for c in range(col, col + span):
+                bottom_row[c] = max(bottom_row.get(c, 0), row)
+        for spec, (row, col, span) in zip(specs, placements):
+            cell = grid[row + 1, col : col + span]
+            if spec.kind == "episodes":
+                self.learning_ax = fig.add_subplot(cell)
+                self._build_learning(self.learning_ax)
+                continue
+            ax = fig.add_subplot(cell, sharex=anchor)
+            anchor = anchor or ax
+            panel = self._build_panel(spec, ax)
+            self.panels.append(panel)
+            is_bottom = all(bottom_row[c] == row for c in range(col, col + span))
+            ax.tick_params(axis="x", labelbottom=is_bottom)
+            if is_bottom:
+                ax.set_xlabel("Day", color=t.muted, fontsize=8, labelpad=2)
 
-        bottom_axes = {p.ax for p in self.panels[-3:]}
-        for panel in self.panels:
-            panel.ax.tick_params(axis="x", labelbottom=panel.ax in bottom_axes)
-        for ax in bottom_axes:
-            ax.set_xlabel("Day", color=t.muted, fontsize=8, labelpad=2)
-
-        if self.learning_ax is not None:
-            self._build_learning(self.learning_ax)
-
-        self._layout_key = (t.name, tuple(p.key for p in model.panels), model.has_agent)
+        self._layout_key = self._signature(specs)
 
     def _title(self, ax: Axes, text: str) -> None:
         ax.set_title(
@@ -132,10 +186,12 @@ class DashboardFigure:
         )  # fmt: skip
 
     def _legend(self, ax: Axes, handles: list, labels: list[str]) -> None:
+        crowded = sum(len(label) for label in labels) > 40
         ax.legend(
             handles, labels, loc="lower left", bbox_to_anchor=(0, 1.0),
-            ncol=len(labels), frameon=False, fontsize=8, handlelength=1.1,
-            handletextpad=0.4, columnspacing=1.0, borderaxespad=0.15,
+            ncol=len(labels), frameon=False, fontsize=7 if crowded else 8,
+            handlelength=0.9 if crowded else 1.1, handletextpad=0.3 if crowded else 0.4,
+            columnspacing=0.6 if crowded else 1.0, borderaxespad=0.15,
             borderpad=0, labelcolor=self.theme.ink_secondary,
         )  # fmt: skip
 
@@ -166,6 +222,9 @@ class DashboardFigure:
                 solid_capstyle="round", solid_joinstyle="round", zorder=3 if emphasis else 2,
             )  # fmt: skip
             artists.lines[name] = line
+            line.set_picker(True)
+            line.set_pickradius(6)
+            self._line_series[line] = name
             (dot,) = ax.plot(
                 [], [], "o", markersize=DOT_SIZE, color=color,
                 markeredgecolor=t.surface, markeredgewidth=RING, zorder=4,
@@ -190,7 +249,7 @@ class DashboardFigure:
         if spec.kind == "balance":
             handles.append(Patch(facecolor=t.muted, alpha=0.22, linewidth=0))
             labels.append("10th–90th percentile")
-        if len(labels) >= 2:
+        if 2 <= len(labels) <= 5:  # More than that: the tooltip names them
             self._legend(ax, handles, labels)
 
         artists.crosshair = ax.axvline(
@@ -298,16 +357,12 @@ class DashboardFigure:
 
     def render(self) -> None:
         """Push the model's current data into the artists (does not draw the canvas)."""
-        key = (
-            self.theme.name,
-            tuple(p.key for p in self.model.panels),
-            self.model.has_agent,
-        )
-        if key != self._layout_key:
-            self.build()
+        specs = self._current_specs()
+        if self._signature(specs) != self._layout_key:
+            self.build(specs)
         self._update_kpis()
         days = list(self.model.days)
-        if days:
+        if days and self.panels:
             span = max(days[-1] - days[0], 10)
             self.panels[0].ax.set_xlim(days[0], days[-1] + span * LABEL_ROOM)
         for panel in self.panels:
@@ -525,3 +580,21 @@ def _moving_average(values: list[float], window: int) -> list[float]:
             total -= values[i - window]
         out.append(total / min(i + 1, window))
     return out
+
+
+def _place(specs: list[PanelSpec]) -> tuple[list[tuple[int, int, int]], int]:
+    """Grid positions (row, column, span) for the charts, row by row.
+    Wide charts span two columns when there are three."""
+    count = len(specs)
+    cols = 1 if count <= 1 else 2 if count <= 4 else 3
+    placements = []
+    row = col = 0
+    for spec in specs:
+        span = 2 if spec.wide and cols == 3 else 1
+        if col + span > cols:
+            row, col = row + 1, 0
+        placements.append((row, col, span))
+        col += span
+        if col >= cols:
+            row, col = row + 1, 0
+    return placements, cols

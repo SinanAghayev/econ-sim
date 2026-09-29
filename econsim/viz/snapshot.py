@@ -26,8 +26,9 @@ class Snapshotter:
         episode: int,
         days_per_episode: int,
         history: list[dict] | None = None,
+        eco=None,
     ) -> None:
-        self.model.reset(world, seller, episode, days_per_episode, history)
+        self.model.reset(world, seller, episode, days_per_episode, history, eco)
 
     def update(self, day: int) -> None:
         self.model.record(day)

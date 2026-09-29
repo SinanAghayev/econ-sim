@@ -17,7 +17,7 @@ Rather than using fixed heuristics, agents learn their strategies through intera
   - with the AI: its wealth against households, its profit against rivals' across episodes (training average and evaluation runs), its price against rivals, its market share and profit, plus inflation, unemployment and exchange rates
   - without the AI: the price index, money growth, GDP and wages
 
-  Includes light/dark themes, hover crosshairs with tooltips, pause, and PNG/CSV export.
+  Pick which charts to show (grouped, with presets) and double-click one to enlarge it. The **explorer** lets you browse or search every country, currency, product, firm and person. Selecting one shows its details, with links to related objects, and its recent history as charts. Clicking a line in any chart opens the object it stands for. Includes light/dark themes, hover crosshairs with tooltips, pause, and PNG/CSV export.
 - **Reproducible Runs:** Pass `--seed` to make world generation, market randomness and the policy deterministic.
 
 ![Dashboard](docs/dashboard.png)
@@ -71,8 +71,19 @@ Press these keys with the dashboard window focused:
 | T | Switch between light and dark theme |
 | E | Export the current charts as PNG plus the data as CSV to `data/exports/` |
 | Q | Save and quit (closing the window does the same) |
+| Esc | Back to the chart grid |
 
-Hovering a chart shows a crosshair on every time chart at once. The hovered chart also gets a tooltip with that day's values. Each line ends in a dot labelled with its latest value.
+With the mouse:
+
+- **Charts tab:** tick the charts you want in the grid, or use a preset (Default, AI, Economy, All, None).
+- **Explore tab:** browse the tree (AI seller, countries with their firms, owners and households, products with their sellers, currencies) or type in the search box. Selecting an object shows:
+  - its properties in the inspector, updated live
+  - its history as a set of small charts in the main area
+
+  Double-click an underlined row (owner, employer, product, rival…) to jump to that object.
+- **Double-click a chart** to enlarge it; double-click again (or Esc) to go back.
+- **Click a line** (a country, currency, product or firm) to open that object in the explorer.
+- **Hover** a chart for a crosshair on every time chart at once and a tooltip with that day's values. Each line ends in a dot labelled with its latest value.
 
 ### Tests
 
@@ -105,9 +116,11 @@ econsim/
 │   ├── ppo.py         Domain-independent PPO agent (ActorCritic, rollout buffer, GAE)
 │   └── ai_seller.py   Observation, action and reward mapping for the AI seller
 └── viz/
-    ├── model.py       What is charted: rolling histories and KPIs (no GUI code)
-    ├── figure.py      Draws the model on a matplotlib figure (window or PNG)
-    ├── dashboard.py   Tk window: embedding, keys, hover, export
+    ├── model.py       What can be charted (the catalog), the selection and KPIs (no GUI code)
+    ├── tracker.py     Per-object history, descriptions and links for the explorer
+    ├── figure.py      Draws the grid, one enlarged chart, or one object's charts
+    ├── sidebar.py     Chart picker, object explorer and inspector (Tk)
+    ├── dashboard.py   Tk window: layout, keys, hover, clicks, export
     ├── snapshot.py    Headless PNG snapshots (--save-plots)
     ├── theme.py       Light/dark colour tokens (colour-blind-checked palette)
     └── formatting.py  Compact number formatting (1.28K, 4.2M)

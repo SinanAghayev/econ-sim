@@ -116,6 +116,7 @@ class Simulation:
                 episode,
                 cfg.days_per_episode,
                 self.agent.history if self.agent is not None else None,
+                cfg.economy,
             )
 
         log.info("Episode %d started%s", episode, " (evaluation)" if evaluation else "")
