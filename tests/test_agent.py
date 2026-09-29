@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -122,3 +123,79 @@ def test_headless_run_saves_episode_plots(cfg):
     cfg.save_plots = True
     Simulation(cfg).run()
     assert (cfg.data_dir / "plots" / "episode_0000.png").exists()
+
+
+def test_reward_is_profit_only_by_default(cfg):
+    sim = Simulation(cfg)
+    world = sim.build_episode_world(0)
+    seller = AISeller(world.ai_person, sim.agent, cfg, world)
+    s = seller.services[0]
+    s.revenue_today, s.wage_cost_today = 0.0, 0.0
+    assert seller.reward(s) == 0.0  # No bonus for stock, volume or revenue swings
+    s.sales_today, s.inventory = 50, 100
+    assert seller.reward(s) == 0.0
+
+
+def test_reward_scaling_keeps_critic_targets_small():
+    agent = PPOAgent(AISeller.STATE_DIM, AISeller.ACTION_DIM, PPOConfig())
+    for _ in range(200):
+        scaled = agent.scale_rewards(np.array([500.0, -300.0, 800.0]), done=False)
+    assert np.all(np.abs(scaled) <= agent.cfg.reward_clip)
+    assert np.all(np.abs(scaled) < 5)
+
+
+def test_deterministic_actions_are_repeatable_and_leave_stats_alone():
+    agent = PPOAgent(AISeller.STATE_DIM, AISeller.ACTION_DIM, PPOConfig())
+    states = np.random.default_rng(0).normal(size=(3, AISeller.STATE_DIM))
+    count = agent.obs_rms.count
+    a = agent.act(states, deterministic=True).actions
+    b = agent.act(states, deterministic=True).actions
+    assert torch.equal(a, b)
+    assert agent.obs_rms.count == count
+
+
+def test_initial_policy_explores_gently():
+    agent = PPOAgent(AISeller.STATE_DIM, AISeller.ACTION_DIM, PPOConfig())
+    states = np.random.default_rng(1).normal(size=(64, AISeller.STATE_DIM))
+    with torch.no_grad():
+        mean, std, _ = agent.policy(torch.as_tensor(states, dtype=torch.float32))
+    assert float(mean.abs().max()) < 0.1
+    assert float(std.max()) < 0.5
+
+
+def test_evaluation_episodes_do_not_learn(cfg):
+    cfg.episodes = 1
+    cfg.eval_every = 1  # Every episode is an evaluation
+    sim = Simulation(cfg)
+    before = [p.clone() for p in sim.agent.policy.parameters()]
+    sim.run()
+    assert len(sim.agent.buffer) == 0
+    assert all(torch.equal(a, b) for a, b in zip(before, sim.agent.policy.parameters()))
+    assert sim.agent.history[-1]["evaluation"] is True
+    assert sim.agent.episode_rewards == []
+
+
+def test_history_records_profit_against_rivals(cfg):
+    sim = Simulation(cfg)
+    result = sim.run()[0]
+    record = sim.agent.history[-1]
+    for key in ("ai_profit", "rival_profit", "ai_share"):
+        assert np.isfinite(record[key])
+    assert 0 <= result.ai_share <= 1
+
+
+def test_bankruptcy_ends_the_episode(cfg):
+    cfg.days_per_episode = 200
+    cfg.warmup_days = 0
+    sim = Simulation(cfg)
+    world = sim.build_episode_world(0)
+    sim.build_episode_world = lambda episode: world
+    ai = world.ai_person
+    ledger = world.ledger
+    ledger.burn(ai.account, ai.account.balance)
+    for firm in ai.owned:
+        ledger.burn(firm.account, firm.account.balance)
+    result = sim.run_episode(0)
+    assert result.bankrupt
+    assert result.days < cfg.days_per_episode
+    assert sim.agent.history[-1]["bankrupt"] is True

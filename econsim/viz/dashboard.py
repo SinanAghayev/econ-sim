@@ -74,9 +74,9 @@ class Dashboard:
         seller: AISeller | None,
         episode: int,
         days_per_episode: int,
-        episode_rewards: list[float] | None = None,
+        history: list[dict] | None = None,
     ) -> None:
-        self.model.reset(world, seller, episode, days_per_episode, episode_rewards)
+        self.model.reset(world, seller, episode, days_per_episode, history)
         self.root.title(f"EconSim — episode {episode}")
         self._draw(force=True)
 

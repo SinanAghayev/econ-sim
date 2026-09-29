@@ -211,34 +211,32 @@ class DashboardFigure:
         )  # fmt: skip
 
     def _build_learning(self, ax: Axes) -> None:
+        """AI profit per firm-day against its rivals', across episodes."""
         t = self.theme
         style_axes(ax, t)
-        self._title(ax, "Learning curve: reward per episode")
+        self._title(ax, "AI profit vs rivals (days of wages per firm-day)")
         ax.yaxis.set_major_locator(MaxNLocator(4))
         ax.yaxis.set_major_formatter(COMPACT_TICKS)
         ax.xaxis.set_major_locator(MaxNLocator(5, integer=True))
         ax.set_xlabel("Episode", color=t.muted, fontsize=8, labelpad=2)
         ax.axhline(0, color=t.baseline, linewidth=1, zorder=1)
-        (self._episodes_line,) = ax.plot(
-            [], [], color=t.muted, linewidth=1, marker="o", markersize=3.5,
-            markeredgewidth=0, zorder=2,
-        )  # fmt: skip
-        (self._average_line,) = ax.plot(
-            [],
-            [],
-            color=t.accent,
-            linewidth=LINE_WIDTH,
-            solid_capstyle="round",
-            zorder=3,
-        )
-        (self._average_dot,) = ax.plot(
-            [], [], "o", markersize=DOT_SIZE, color=t.accent,
-            markeredgecolor=t.surface, markeredgewidth=RING, zorder=4,
-        )  # fmt: skip
-        self._average_label = ax.annotate(
-            "", xy=(0, 0), xytext=(7, 0), textcoords="offset points", va="center",
-            fontsize=8, color=t.ink_secondary, annotation_clip=False,
-        )  # fmt: skip
+        line = {"linewidth": LINE_WIDTH, "solid_capstyle": "round"}
+        dot = {
+            "markersize": DOT_SIZE,
+            "markeredgecolor": t.surface,
+            "markeredgewidth": RING,
+        }
+        (self._rival_line,) = ax.plot([], [], color=t.muted, zorder=2, **line)
+        (self._ai_line,) = ax.plot([], [], color=t.accent, zorder=3, **line)
+        (self._eval_dots,) = ax.plot([], [], "o", color=t.accent, zorder=5, **dot)
+        (self._rival_end,) = ax.plot([], [], "o", color=t.muted, zorder=4, **dot)
+        self._learning_labels = [
+            ax.annotate(
+                "", xy=(0, 0), xytext=(7, 0), textcoords="offset points", va="center",
+                fontsize=8, color=t.ink_secondary, annotation_clip=False,
+            )
+            for _ in range(2)
+        ]  # fmt: skip
         self._learning_empty = ax.text(
             0.5, 0.5, "Appears after the first episode", transform=ax.transAxes,
             ha="center", va="center", color=t.muted, fontsize=9,
@@ -247,11 +245,13 @@ class DashboardFigure:
         self._learning_tooltip.xycoords = ("data", "axes fraction")
         self._legend(
             ax,
-            [Line2D([], [], color=t.muted, linewidth=1, marker="o", markersize=3.5,
-                    markeredgewidth=0),
-             Line2D([], [], color=t.accent, linewidth=2.5)],
-            ["Episode total", f"{MOVING_AVERAGE}-episode average"],
-        )  # fmt: skip
+            [
+                Line2D([], [], color=t.accent, linewidth=2.5),
+                Line2D([], [], color=t.accent, linewidth=0, marker="o", markersize=6),
+                Line2D([], [], color=t.muted, linewidth=2.5),
+            ],
+            [f"AI training ({MOVING_AVERAGE}-ep avg)", "AI evaluation", "Rivals"],
+        )
 
     def _build_kpis(self, ax: Axes) -> None:
         t = self.theme
@@ -436,34 +436,54 @@ class DashboardFigure:
 
     def _update_learning(self) -> None:
         ax = self.learning_ax
-        rewards = self.model.episode_rewards
-        self._learning_empty.set_visible(not rewards)
-        episodes = list(range(len(rewards)))
-        self._episodes_line.set_data(episodes, rewards)
-        average = _moving_average(rewards, MOVING_AVERAGE)
-        self._average_line.set_data(episodes, average)
-        if rewards:
-            self._average_dot.set_data([episodes[-1]], [average[-1]])
-            self._average_label.xy = (episodes[-1], average[-1])
-            self._average_label.set_text(compact(average[-1]))
-            self._average_label.set_visible(True)
-            last = max(len(rewards) - 1, 4)
-            ax.set_xlim(-0.5, last + max(last * LABEL_ROOM, 1.5))
-            low, high = min(min(rewards), 0), max(max(rewards), 0)
-            pad = (high - low) * 0.1 or 1
-            ax.set_ylim(low - pad, high + pad)
-        else:
-            self._average_dot.set_data([], [])
-            self._average_label.set_visible(False)
+        history = self.model.history
+        self._learning_empty.set_visible(not history)
+        train = [
+            (i, h["ai_profit"]) for i, h in enumerate(history) if not h["evaluation"]
+        ]
+        evals = [(i, h["ai_profit"]) for i, h in enumerate(history) if h["evaluation"]]
+        rival = _moving_average([h["rival_profit"] for h in history], MOVING_AVERAGE)
+        ai_avg = _moving_average([p for _, p in train], MOVING_AVERAGE)
+
+        self._ai_line.set_data([i for i, _ in train], ai_avg)
+        self._eval_dots.set_data([i for i, _ in evals], [p for _, p in evals])
+        self._rival_line.set_data(range(len(history)), rival)
+        for label in self._learning_labels:
+            label.set_visible(False)
+        if not history:
+            self._rival_end.set_data([], [])
+            return
+
+        last = len(history) - 1
+        self._rival_end.set_data([last], [rival[-1]])
+        ends = [(last, rival[-1])]
+        if train:
+            ends.append((train[-1][0], ai_avg[-1]))
+        for label, (x, y) in zip(self._learning_labels, ends):
+            label.xy = (x, y)
+            label.set_text(compact(y))
+            label.set_visible(True)
+
+        right = max(last, 4)
+        ax.set_xlim(-0.5, right + max(right * LABEL_ROOM, 1.5))
+        values = rival + ai_avg + [p for _, p in evals]
+        low, high = min(min(values), 0), max(max(values), 0)
+        pad = (high - low) * 0.1 or 1
+        ax.set_ylim(low - pad, high + pad)
 
         episode = self.hover_episode
-        show = episode is not None and 0 <= episode < len(rewards)
+        show = episode is not None and 0 <= episode < len(history)
         self._learning_tooltip.set_visible(show)
         if show:
+            h = history[episode]
+            kind = "evaluation" if h["evaluation"] else "training"
+            status = ", bankrupt" if h.get("bankrupt") else ""
             self._place_tooltip(
                 self._learning_tooltip, ax, episode,
-                f"Episode {episode}\nTotal:  {compact(rewards[episode])}\n"
-                f"{MOVING_AVERAGE}-ep average:  {compact(average[episode])}",
+                f"Episode {episode} ({kind}{status})\n"
+                f"AI profit:  {h['ai_profit']:.2f}\n"
+                f"Rivals' profit:  {h['rival_profit']:.2f}\n"
+                f"AI market share:  {100 * h['ai_share']:.0f}%",
             )  # fmt: skip
 
     # --- Hover --------------------------------------------------------------------------

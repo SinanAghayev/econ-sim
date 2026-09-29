@@ -23,6 +23,11 @@ class EpisodeResult:
     days: int
     ai_wealth: float | None
     ai_reward: float | None
+    evaluation: bool = False
+    bankrupt: bool = False
+    ai_profit: float | None = None  # Per firm-day, in days of wages
+    rival_profit: float | None = None  # Rivals' average, same units
+    ai_share: float | None = None  # Average share of its products' sales
 
 
 class Simulation:
@@ -95,11 +100,14 @@ class Simulation:
         market = Market(world, cfg, self.rng)
         market.warm_up(cfg.warmup_days)
 
+        evaluation = self.is_evaluation(episode)
         seller = None
         if self.agent is not None and world.ai_person is not None:
             from econsim.agents.ai_seller import AISeller
 
-            seller = AISeller(world.ai_person, self.agent, cfg, world)
+            seller = AISeller(
+                world.ai_person, self.agent, cfg, world, training=not evaluation
+            )
 
         if self.dashboard is not None:
             self.dashboard.reset(
@@ -107,10 +115,10 @@ class Simulation:
                 seller,
                 episode,
                 cfg.days_per_episode,
-                self.agent.episode_rewards if self.agent is not None else None,
+                self.agent.history if self.agent is not None else None,
             )
 
-        log.info("Episode %d started", episode)
+        log.info("Episode %d started%s", episode, " (evaluation)" if evaluation else "")
         last_day = cfg.days_per_episode - 1
         day = 0
         for day in range(cfg.days_per_episode):
@@ -119,32 +127,53 @@ class Simulation:
             market.step(day)
             if seller is not None:
                 seller.learn(episode_done=(day == last_day or self.controls.quit))
+                if seller.bankrupt:
+                    log.info("Day %d: the AI went bankrupt; ending the episode", day)
 
             if self.dashboard is not None:
                 self.dashboard.update(day)
             if day % cfg.log_every == 0:
                 self._log_day(day, world, seller)
             self._wait_while_paused()
-            if self.controls.quit:
+            if self.controls.quit or (seller is not None and seller.bankrupt):
                 break
             if self.controls.slow:
                 self._wait(1.0)
 
+        summary = seller.summary() if seller else {}
         result = EpisodeResult(
             episode=episode,
             days=day + 1,
             ai_wealth=seller.wealth if seller else None,
             ai_reward=seller.episode_reward if seller else None,
+            evaluation=evaluation,
+            bankrupt=bool(seller and seller.bankrupt),
+            **summary,
         )
-        log.info(
-            "Episode %d finished: AI wealth=%s, total reward=%s",
-            episode,
-            _fmt(result.ai_wealth),
-            _fmt(result.ai_reward),
-        )
+        if seller is None:
+            log.info("Episode %d finished", episode)
+        else:
+            log.info(
+                "Episode %d %sfinished after %d days: AI profit %.2f vs rivals %.2f "
+                "(days of wages per firm-day), market share %.0f%%, wealth %s%s",
+                episode, "(evaluation) " if evaluation else "", result.days,
+                result.ai_profit, result.rival_profit, 100 * result.ai_share,
+                _fmt(result.ai_wealth), ", BANKRUPT" if result.bankrupt else "",
+            )  # fmt: skip
 
         if seller is not None:
-            self.agent.episode_rewards.append(seller.episode_reward)
+            if not evaluation:
+                self.agent.episode_rewards.append(seller.episode_reward)
+            self.agent.history.append(
+                {
+                    "episode": len(self.agent.history),
+                    "evaluation": evaluation,
+                    "days": result.days,
+                    "bankrupt": result.bankrupt,
+                    "reward": seller.episode_reward,
+                    **summary,
+                }
+            )
             self.agent.save(cfg.checkpoint_path)
         persistence.save_world(world, cfg.data_dir)
 
@@ -156,6 +185,10 @@ class Simulation:
                 self.dashboard.save_snapshot(path)
                 log.info("Snapshot saved to %s", path)
         return result
+
+    def is_evaluation(self, episode: int) -> bool:
+        every = self.cfg.eval_every
+        return bool(self.agent is not None and every and (episode + 1) % every == 0)
 
     # --- Waiting without freezing the window -----------------------------------------
 

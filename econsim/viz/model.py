@@ -55,13 +55,14 @@ class DashboardModel:
         self.panels: list[PanelSpec] = []
         self.days: deque[int] = deque(maxlen=window)
         self.values: dict[str, dict[str, deque[float]]] = {}
-        self.episode_rewards: list[float] = []
+        self.history: list[dict] = []  # Per-episode AI results (see Simulation)
         self.has_agent = False
         self._kpi_now: dict[str, float] = {}
         self._kpi_prev: dict[str, float] = {}
         self._kpi_sampler: Callable[[], dict[str, float]] = dict
         self.watched_name = ""
         self._home_country = ""
+        self.evaluation = False
         self.day = -1
 
     # --- Setup ------------------------------------------------------------------
@@ -72,12 +73,13 @@ class DashboardModel:
         seller: AISeller | None,
         episode: int,
         days_per_episode: int,
-        episode_rewards: list[float] | None = None,
+        history: list[dict] | None = None,
     ) -> None:
         self.episode = episode
         self.days_per_episode = days_per_episode
-        self.episode_rewards = episode_rewards if episode_rewards is not None else []
+        self.history = history if history is not None else []
         self.has_agent = seller is not None
+        self.evaluation = seller is not None and not seller.training
         self.day = -1
 
         currencies = world.currencies
@@ -211,7 +213,8 @@ class DashboardModel:
             Kpi(
                 "Day",
                 f"{self.day + 1} / {self.days_per_episode}",
-                caption=f"Episode {self.episode}",
+                caption=f"Episode {self.episode}"
+                + (" · evaluation" if self.evaluation else ""),
                 meter=progress,
             ),
         ]

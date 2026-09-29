@@ -27,7 +27,9 @@ class ActorCritic(nn.Module):
     Layer names match the original project, so old checkpoints still load.
     """
 
-    def __init__(self, input_dim: int, output_dim: int) -> None:
+    def __init__(
+        self, input_dim: int, output_dim: int, init_log_std: float = 0.0
+    ) -> None:
         super().__init__()
         self.shared = nn.Sequential(nn.Linear(input_dim, 128), nn.ReLU())
         self.actor_mean = nn.Sequential(
@@ -36,8 +38,13 @@ class ActorCritic(nn.Module):
             nn.Linear(64, output_dim),
             nn.Tanh(),  # Mean in [-1, 1]
         )
-        self.log_std = nn.Parameter(torch.zeros(output_dim))
+        self.log_std = nn.Parameter(torch.full((output_dim,), float(init_log_std)))
         self.critic = nn.Sequential(nn.Linear(128, 64), nn.ReLU(), nn.Linear(64, 1))
+        # Start with near-zero mean actions ("change nothing"), so early
+        # behaviour is mild exploration around the status quo.
+        last = self.actor_mean[2]
+        nn.init.orthogonal_(last.weight, gain=0.01)
+        nn.init.zeros_(last.bias)
 
     def forward(self, obs: torch.Tensor):
         features = self.shared(obs)
@@ -174,12 +181,15 @@ class PPOAgent:
     def __init__(self, state_dim: int, action_dim: int, cfg: PPOConfig) -> None:
         self.cfg = cfg
         self.state_dim = state_dim
-        self.policy = ActorCritic(state_dim, action_dim)
+        self.policy = ActorCritic(state_dim, action_dim, cfg.init_log_std)
         self.optimizer = optim.Adam(self.policy.parameters(), lr=cfg.learning_rate)
         self.buffer = RolloutBuffer()
-        self.episode_rewards: list[float] = []
+        self.episode_rewards: list[float] = []  # Training reward per episode
+        self.history: list[dict] = []  # Per-episode results, for learning curves
         self.obs_rms = RunningMeanStd((state_dim,))
         self.profit_rms = RunningMeanStd()  # Scale of the profit reward term
+        self.return_rms = RunningMeanStd()  # Scale of discounted returns
+        self._returns: np.ndarray | None = None  # Running discounted return per stream
 
     # --- Acting -----------------------------------------------------------------
 
@@ -189,11 +199,14 @@ class PPOAgent:
         return torch.as_tensor(self.obs_rms.normalize(states), dtype=torch.float32)
 
     @torch.no_grad()
-    def act(self, states: np.ndarray) -> ActionBatch:
-        """Sample actions for raw observations (normalised with running stats)."""
-        obs = self._normalize(states, update=True)
+    def act(self, states: np.ndarray, deterministic: bool = False) -> ActionBatch:
+        """Actions for raw observations (normalised with running stats).
+
+        ``deterministic`` takes the policy's mean action (for evaluation) and
+        leaves the observation statistics untouched."""
+        obs = self._normalize(states, update=not deterministic)
         dist, values = self.policy.distribution(obs)
-        actions = dist.sample()
+        actions = dist.mean if deterministic else dist.sample()
         return ActionBatch(obs, actions, dist.log_prob(actions).sum(-1), values)
 
     @torch.no_grad()
@@ -201,8 +214,26 @@ class PPOAgent:
         _, _, values = self.policy(self._normalize(states, update=False))
         return values
 
+    def scale_rewards(self, rewards: np.ndarray, done: bool) -> np.ndarray:
+        """Divide rewards by the running spread of discounted returns, so the
+        critic's targets stay around ±1-10 whatever the reward's units."""
+        rewards = np.asarray(rewards, dtype=np.float64)
+        if not self.cfg.normalize_rewards:
+            return rewards
+        if self._returns is None or self._returns.shape != rewards.shape:
+            self._returns = np.zeros_like(rewards)
+        self._returns = self._returns * self.cfg.gamma + rewards
+        self.return_rms.update(np.atleast_1d(self._returns))
+        if done:
+            self._returns = np.zeros_like(rewards)
+        clip = self.cfg.reward_clip
+        return np.clip(
+            rewards / float(np.sqrt(self.return_rms.var) + 1e-8), -clip, clip
+        )
+
     def remember(self, batch: ActionBatch, rewards: np.ndarray, done: bool) -> None:
-        self.buffer.add(batch, torch.as_tensor(rewards, dtype=torch.float32), done)
+        scaled = self.scale_rewards(rewards, done)
+        self.buffer.add(batch, torch.as_tensor(scaled, dtype=torch.float32), done)
 
     def ready_to_update(self) -> bool:
         return len(self.buffer) >= self.cfg.update_frequency
@@ -299,6 +330,8 @@ class PPOAgent:
                 "state_dim": self.state_dim,
                 "obs_rms": self.obs_rms.state_dict(),
                 "profit_rms": self.profit_rms.state_dict(),
+                "return_rms": self.return_rms.state_dict(),
+                "history": self.history,
             },
             path,
         )
@@ -327,5 +360,8 @@ class PPOAgent:
             self.obs_rms.load_state_dict(checkpoint["obs_rms"])
         if "profit_rms" in checkpoint:
             self.profit_rms.load_state_dict(checkpoint["profit_rms"])
+        if "return_rms" in checkpoint:
+            self.return_rms.load_state_dict(checkpoint["return_rms"])
+        self.history = list(checkpoint.get("history", []))
         log.info("Model loaded from %s", path)
         return True

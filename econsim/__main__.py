@@ -49,6 +49,10 @@ def parse_args(argv: list[str] | None = None) -> SimConfig:
     )
     p.add_argument("--no-ai", action="store_true", help="disable the PPO seller")
     p.add_argument(
+        "--eval-every", type=int, default=defaults.eval_every,
+        help="every Nth episode runs without exploration or learning (0 = never)",
+    )  # fmt: skip
+    p.add_argument(
         "--fresh",
         action="store_true",
         help="ignore the saved checkpoint and start a new policy",
@@ -87,6 +91,7 @@ def parse_args(argv: list[str] | None = None) -> SimConfig:
         save_plots=args.save_plots,
         slow_mode=args.slow,
         ai_enabled=not args.no_ai,
+        eval_every=args.eval_every,
         load_checkpoint=not args.fresh,
         read_world_from_file=args.from_file,
         reuse_world=not args.new_world_each_episode,

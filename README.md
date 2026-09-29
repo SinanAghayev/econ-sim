@@ -11,10 +11,10 @@ Rather than using fixed heuristics, agents learn their strategies through intera
 ## Key Features
 
 - **Agent-Based Economy:** Households work, earn, save and shop. Firms pay wages to produce, set prices as a markup on cost and compete with other firms selling the same product. Some products are crowded and some have a single seller. Governments tax, hire and buy, and central banks steer money growth towards an inflation target. Countries trade through a currency market with floating exchange rates. Every unit of money is tracked in a ledger. See [docs/ECONOMY.md](docs/ECONOMY.md) for the full model.
-- **Reinforcement Learning (PPO):** Actor–Critic architecture using Proximal Policy Optimization with Generalized Advantage Estimation and a continuous action space for price and output decisions. The reward combines shaping terms (units sold, revenue trend, stock) with a profit term. Observations are expressed in real terms and normalised with running statistics.
+- **Reinforcement Learning (PPO):** Actor–Critic architecture using Proximal Policy Optimization with Generalized Advantage Estimation and a continuous action space for price and output decisions. The reward is the firm's daily profit, scaled so the critic's targets stay small. Observations are expressed in real terms and normalised with running statistics. Every 5th episode is an evaluation run without exploration. Skill is measured as the AI's profit against its rivals'.
 - **Adaptive AI Seller:** One shared policy runs the AI's three firms. Each firm competes with at least two rule-based rivals selling the same product, which gives a built-in baseline for its skill. The AI follows the same rules as every other firm. Each firm is its own trajectory for advantage estimation. The policy persists across episodes and is saved to `data/networks/ppo_agent.pt`.
 - **Live Dashboard:** One window with a KPI strip and synchronized charts:
-  - with the AI: its wealth against households, a cross-episode learning curve, its price against rivals, its market share and profit, plus inflation, unemployment and exchange rates
+  - with the AI: its wealth against households, its profit against rivals' across episodes (training average and evaluation runs), its price against rivals, its market share and profit, plus inflation, unemployment and exchange rates
   - without the AI: the price index, money growth, GDP and wages
 
   Includes light/dark themes, hover crosshairs with tooltips, pause, and PNG/CSV export.

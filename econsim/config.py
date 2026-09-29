@@ -27,6 +27,9 @@ class PPOConfig:
     mini_batch_size: int = 64
     update_frequency: int = 128  # Simulated days between policy updates
     learning_rate: float = 3e-4
+    init_log_std: float = -1.0  # Starting exploration: std ≈ 0.37 on actions in [-1, 1]
+    normalize_rewards: bool = True  # Scale rewards by the spread of discounted returns
+    reward_clip: float = 10.0
 
 
 @dataclass
@@ -141,6 +144,13 @@ class SimConfig:
     max_price_change: float = 0.10  # Max price change per day (fraction)
     max_output_multiplier: float = 3.0  # Output target from sales/3 to sales*3
     ai_price_bounds: tuple[float, float] = (0.2, 10.0)  # Price range, × unit cost
+    ai_reward_shaping: float = 0.0  # Weight of the old shaping terms (0 = profit only)
+    ai_bankruptcy_days: float = 5.0  # Episode ends if AI wealth < this many days' wages
+    ai_idle_days: int = (
+        30  # ...or if all its firms have no workers and no stock this long
+    )
+    ai_bankruptcy_penalty: float = 20.0  # Subtracted from each firm's final reward
+    eval_every: int = 5  # Every Nth episode is a no-exploration evaluation (0 = never)
 
     # --- Run loop -----------------------------------------------------------
     days_per_episode: int = 500

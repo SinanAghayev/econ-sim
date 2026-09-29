@@ -19,7 +19,6 @@ from econsim.entities import Person, Service
 if TYPE_CHECKING:
     from econsim.world import World
 
-PROFIT_WEIGHT = 2.0
 PROFIT_CLIP = 5.0
 
 
@@ -27,13 +26,20 @@ class AISeller:
     """Sets price and output target for every firm an agent-controlled person owns.
 
     Per day: ``act()`` before the market step, ``learn()`` after it.
+    With ``training=False`` it takes its policy's mean action and learns
+    nothing: an evaluation of what it has learnt so far.
     """
 
     STATE_DIM = 12
     ACTION_DIM = 2  # (price change, output target), each in [-1, 1]
 
     def __init__(
-        self, person: Person, agent: PPOAgent, cfg: SimConfig, world: World
+        self,
+        person: Person,
+        agent: PPOAgent,
+        cfg: SimConfig,
+        world: World,
+        training: bool = True,
     ) -> None:
         if not person.agent_controlled:
             raise ValueError(f"{person.name} is not agent-controlled")
@@ -44,7 +50,15 @@ class AISeller:
         self.episode_reward = 0.0
         self.last_rewards: list[float] = []
         self.last_update_stats: dict[str, float] = {}
+        self.training = training
+        self.bankrupt = False
+        self._idle_days = 0
         self._pending: ActionBatch | None = None
+        # Benchmark: daily profit per firm (in days of wages) vs rivals, and share.
+        self.firm_days = 0
+        self.total_profit = 0.0
+        self.total_rival_profit = 0.0
+        self.total_share = 0.0
 
     @property
     def services(self) -> list[Service]:
@@ -93,32 +107,76 @@ class AISeller:
 
     # --- Reward -------------------------------------------------------------------------
 
-    def reward(self, s: Service) -> float:
-        """The original shaping terms, plus a profit term scaled by the running
-        spread of profits (so it stays meaningful as prices change)."""
-        reward = float(s.sales_today)  # Units sold
+    @staticmethod
+    def profit_in_wages(s: Service) -> float:
+        """Today's profit in days of the firm's local wage (a currency-free unit)."""
+        return s.profit_today / s.country.wage
 
+    def reward(self, s: Service) -> float:
+        """Daily profit, scaled by the running spread of profits and clipped.
+
+        The old shaping terms are still available (``cfg.ai_reward_shaping``)
+        but off by default: they paid for volume and for holding stock, not
+        for making money."""
+        profit = self.profit_in_wages(s)
+        if self.training:
+            self.agent.profit_rms.update(np.array([profit]))
+        scaled = profit / float(self.agent.profit_rms.std)
+        reward = max(min(scaled, PROFIT_CLIP), -PROFIT_CLIP)
+        if self.cfg.ai_reward_shaping:
+            reward += self.cfg.ai_reward_shaping * self.legacy_shaping(s)
+        return reward
+
+    @staticmethod
+    def legacy_shaping(s: Service) -> float:
+        """The reward terms of the original project (units sold, revenue trend,
+        zero revenue, selling below cost, excess stock, having stock)."""
+        reward = float(s.sales_today)
         if s.revenue_today > s.previous_revenue:
             reward += 4.0
         elif s.revenue_today < s.previous_revenue:
             reward -= 1.0
         if s.revenue_today <= 0:
             reward -= 10.0
-
-        if s.price < s.unit_cost:  # Selling below cost
+        if s.price < s.unit_cost:
             reward -= 3.0
-
-        demand = s.attempts_today
-        if s.inventory > demand:  # Excess stock
-            reward -= (s.inventory - demand) / (s.inventory + 1e-8)
-        if s.inventory > 0:  # Keeping stock available
+        if s.inventory > s.attempts_today:
+            reward -= (s.inventory - s.attempts_today) / (s.inventory + 1e-8)
+        if s.inventory > 0:
             reward += 3.0
-
-        profit = s.profit_today / s.country.wage  # In days of wages
-        self.agent.profit_rms.update(np.array([profit]))
-        scaled = profit / float(self.agent.profit_rms.std)
-        reward += PROFIT_WEIGHT * max(min(scaled, PROFIT_CLIP), -PROFIT_CLIP)
         return reward
+
+    def _record_benchmark(self) -> None:
+        """Compare each AI firm's profit and share with its rivals' today."""
+        for s in self.services:
+            rivals = [r for r in s.product.offers if r is not s]
+            product_sales = s.sales_today + sum(r.sales_today for r in rivals)
+            self.firm_days += 1
+            self.total_profit += self.profit_in_wages(s)
+            if rivals:
+                self.total_rival_profit += sum(map(self.profit_in_wages, rivals)) / len(
+                    rivals
+                )
+            self.total_share += s.sales_today / product_sales if product_sales else 0.0
+
+    def summary(self) -> dict:
+        """Averages per firm-day over the episode so far."""
+        n = max(self.firm_days, 1)
+        return {
+            "ai_profit": self.total_profit / n,
+            "rival_profit": self.total_rival_profit / n,
+            "ai_share": self.total_share / n,
+        }
+
+    def _check_bankruptcy(self) -> None:
+        cfg = self.cfg
+        idle = all(not s.workers and s.inventory == 0 for s in self.services)
+        self._idle_days = self._idle_days + 1 if idle else 0
+        wage = self.person.country.wage
+        self.bankrupt = (
+            self.wealth < cfg.ai_bankruptcy_days * wage
+            or self._idle_days >= cfg.ai_idle_days
+        )
 
     # --- Daily loop ------------------------------------------------------------------------
 
@@ -127,7 +185,7 @@ class AISeller:
         if not self.services:
             self._pending = None
             return
-        batch = self.agent.act(self.observe())
+        batch = self.agent.act(self.observe(), deterministic=not self.training)
         for service, action in zip(self.services, batch.actions.numpy()):
             self._apply(service, np.clip(action, -1.0, 1.0))
         self._pending = batch
@@ -144,14 +202,21 @@ class AISeller:
         service.target_workers = round(desired_output / service.productivity)
 
     def learn(self, episode_done: bool) -> None:
-        """Store today's rewards and run a PPO update when enough data is collected."""
+        """Score today, store the transition and update the policy when enough
+        data is collected. Bankruptcy ends the episode with a penalty."""
         if self._pending is None:
             return
+        self._record_benchmark()
+        self._check_bankruptcy()
         rewards = np.array([self.reward(s) for s in self.services], dtype=np.float32)
+        if self.bankrupt:
+            rewards -= self.cfg.ai_bankruptcy_penalty
         self.last_rewards = rewards.tolist()
         self.episode_reward += float(rewards.sum())
-        self.agent.remember(self._pending, rewards, episode_done)
-        self._pending = None
-
+        done = episode_done or self.bankrupt
+        batch, self._pending = self._pending, None
+        if not self.training:
+            return
+        self.agent.remember(batch, rewards, done)
         if self.agent.ready_to_update():
             self.last_update_stats = self.agent.update(self.observe())

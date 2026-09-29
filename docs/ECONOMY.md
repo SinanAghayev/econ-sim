@@ -98,7 +98,12 @@ Money is created only by `mint` (starting balances, central-bank money growth) a
   - inflation
   - last price change
   - owner savings in days of wages
-- **Reward:** the original shaping terms (units sold, revenue up/down, zero revenue, selling below cost, excess stock, having stock) plus `2 × profit` (in days of wages), scaled by the running spread of profits and clipped to ±5.
+- **Reward:** daily profit in days of wages, divided by the running spread of profits and clipped to ±5.
+  - The original shaping terms still exist but are off by default (`SimConfig.ai_reward_shaping = 0`). They paid for volume and for holding stock, not for making money.
+- **Reward scaling for the critic:** rewards are divided by the running spread of discounted returns and clipped to ±10 (`PPOConfig.normalize_rewards`), so value targets stay small.
+- **Exploration:** the policy starts near "change nothing" (small initial mean) with a low action spread (`PPOConfig.init_log_std = −1`, std ≈ 0.37).
+- **Bankruptcy:** the episode ends with a penalty (`ai_bankruptcy_penalty`) if the AI's wealth drops below `ai_bankruptcy_days` of wages, or if all its firms sit with no workers and no stock for `ai_idle_days`.
+- **Evaluation:** every `eval_every`-th episode (default 5) uses the policy's mean action, with no exploration and no learning. The dashboard's learning panel plots the AI's profit per firm-day (in days of wages) against its rivals', with evaluation episodes as dots. Success means the evaluation dots rising above the rivals' line.
 
 ## Rough behaviour
 
