@@ -4,19 +4,21 @@ class Currency(object):
 
     Attributes:
         name (str): Name of the currency.
-        exchange_rate (dict[str, float]): Mapping of currency name to exchange rate.
+        exchange_rate (dict[Currency, float]): Mapping of currency to exchange rate.
             One unit of this currency equals *x* units of the target currency.
         demand (float): Total demand for this currency, representing how frequently
             it is used in transactions. Transactions are executed in the seller's currency.
-        supply (float): Total supply (existance) of this currency in the simulation.
+        supply (float): Total supply (existence) of this currency in the simulation.
         value (float): Computed value of the currency, calculated as demand / supply.
     """
 
     name: str
-    exchange_rate: dict[str, float]
-    demand: int
-    supply: int
+    exchange_rate: dict
+    demand: float
+    supply: float
     value: float
+
+    MIN_DEMAND = 1.0  # Keeps exchange rates positive and finite
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -26,6 +28,6 @@ class Currency(object):
         self.value = 0
 
     def adjust_value(self):
-        """Adjusts the value of the currecy depending on demand and supply"""
-        self.demand = max(0, self.demand)
+        """Adjusts the value of the currency depending on demand and supply"""
+        self.demand = max(Currency.MIN_DEMAND, self.demand)
         self.value = 0 if self.supply <= 0 else self.demand / self.supply

@@ -1,9 +1,47 @@
-import random
-
 import src.data_types.constants as constants
 import src.data_types.data_collections as data_collections
 
 from src.data_types.person_ai_class import PersonAI
+
+day = 0
+
+
+def simulate_day(d, agent=None):
+    """Run one full day of the simulation.
+
+    Order: book-keeping, AI seller acts, households and governments trade,
+    rule-based sellers reprice and restock, everyone pays holding costs,
+    then the AI records its reward (today's profit).
+    """
+    begin_day(d)
+
+    if agent is not None:
+        agent.decide_action()
+        agent.apply_action()
+
+    update(d)
+
+    if agent is not None:
+        agent.store_reward()
+        if agent.should_update():
+            agent.update_policy()
+
+
+def begin_day(d):
+    global day
+    day = d
+    constants.day = d
+    for service in data_collections.all_services:
+        service.previous_price = service.price
+        service.previous_revenue = service.revenue
+        service.previous_costs = service.costs
+        service.previous_sold = service.bought_recently_count
+        service.average_sales += 0.2 * (service.bought_recently_count - service.average_sales)
+        service.reference_price += 0.02 * (service.price - service.reference_price)
+        service.revenue = 0
+        service.costs = 0
+        service.bought_recently_count = 0
+        service.can_buy_count = 0
 
 
 def update(d):
@@ -19,16 +57,18 @@ def next_iteration():
 
     for service in data_collections.all_services:
         service.supply_before_sales = service.supply
-        service.previous_revenue = service.revenue
-        service.revenue = 0
 
     person_actions()
     country_actions()
 
     if day % constants.INTERVAL == 0:
-        calculate_inflation()
         currency_actions()
         service_actions()
+        calculate_inflation()
+
+    for service in data_collections.all_services:
+        service.pay_holding_cost()
+        service.spoil()
 
 
 def evaluate_all_services():
@@ -37,27 +77,13 @@ def evaluate_all_services():
 
 
 def set_exchange_rates():
-    for i in range(constants.COUNTRY_COUNT):
-        currency = data_collections.all_currencies[i]
-        for j in range(constants.COUNTRY_COUNT):
-            other_currency = data_collections.all_currencies[j]
-
-            rate = (
-                1
-                if other_currency.demand == 0
-                else currency.demand / other_currency.demand
+    for currency in data_collections.all_currencies:
+        currency.adjust_value()
+    for currency in data_collections.all_currencies:
+        for other_currency in data_collections.all_currencies:
+            currency.exchange_rate[other_currency] = (
+                currency.demand / other_currency.demand
             )
-            if rate < 0:
-                print(
-                    "First currency: ", currency.value, currency.demand, currency.supply
-                )
-                print(
-                    "Other currency: ",
-                    other_currency.value,
-                    other_currency.demand,
-                    other_currency.supply,
-                )
-            currency.exchange_rate[other_currency] = rate
 
 
 def calculate_inflation():
@@ -70,7 +96,6 @@ def person_actions():
         if isinstance(person, PersonAI):
             continue
         person.person_next()
-        # person.balance += 1
 
 
 def country_actions():
@@ -83,10 +108,6 @@ def service_actions():
         if isinstance(service.seller, PersonAI):
             continue
         service.adjust_price()
-        service.cost_of_new_supply = random.uniform(
-            max(service.price - 5, 1), service.price + 5
-        )
-        service.price = min(max(service.price, 1), constants.MAX_PRICE)
         service.adjust_supply()
 
 
@@ -96,6 +117,5 @@ def currency_actions():
 
 
 def after_update():
-    for service in data_collections.all_services:
-        service.bought_recently_count = 0
-        service.can_buy_count = 0
+    """Kept for backwards compatibility; per-day counters now reset in begin_day."""
+    pass

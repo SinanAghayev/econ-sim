@@ -23,6 +23,16 @@ class AgeGroup(Enum):
             AgeGroup.ELDER: 3,
         }[self]
 
+    @property
+    def work_share(self) -> float:
+        """Relative share of wages an age group receives (children: pocket money, elders: pensions)."""
+        return {
+            AgeGroup.CHILD: 0.15,  # pocket money
+            AgeGroup.TEEN: 0.3,
+            AgeGroup.ADULT: 1.0,
+            AgeGroup.ELDER: 0.4,
+        }[self]
+
 
 class Gender(Enum):
     MALE = auto()

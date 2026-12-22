@@ -1,4 +1,5 @@
 import random
+import src.data_types.constants as constants
 from src.data_types.enums import AgeGroup, Gender
 from src.data_types.country_class import Country
 from src.data_types.service_class import Service
@@ -18,8 +19,8 @@ class Person(object):
         previous_balance (float): Balance from the previous step.
         save_urge (float): Tendency to save money (0.0–0.8).
         service_preferences (dict[Service, float]): Preference weights for services.
-        service_demand_state (dict[int, tuple[bool, int]]):
-            Per-service demand state for demanded services
+        service_demand_state (list[tuple[bool, int]]):
+            Per-service demand state, indexed by service id.
             Each value is (is_demanding, wait_days).
         provided_services (list[Service]): Services provided by this person.
         bought_services_count (int): Number of services bought so far.
@@ -33,7 +34,7 @@ class Person(object):
     previous_balance: float
     save_urge: float
     service_preferences: dict[Service, float]
-    service_demand_state: dict[int, tuple[bool, int]]
+    service_demand_state: list
     provided_services: list
     bought_services_count: int
 
@@ -64,34 +65,38 @@ class Person(object):
 
     def person_next(self):
         """Do person actions"""
-        self.try_buying()
-
+        # Compare start-of-day balances, so today's shopping doesn't count as "getting poorer"
         self.update_save_urge()
         self.previous_balance = self.balance
+        self.try_buying()
+
+    def local_price(self, service: Service) -> float:
+        """Price of a service in this person's currency, import tax included."""
+        price_in_local_currency = (
+            service.price * service.currency.exchange_rate[self.country.currency]
+        )
+        return price_in_local_currency * (1 + self.country.import_taxes.get(service, 0.0))
 
     def evaluate_services(self):
         """Updates preferences and demands."""
         for service in data_collections.all_services:
             preference = self.compute_service_preference(service)
             self.service_preferences[service] = preference
-
-            price_in_local_currency = (
-                service.price * service.currency.exchange_rate[self.country.currency]
-            )
-            self.update_demand_state(service, preference, price_in_local_currency)
+            self.update_demand_state(service, preference, self.local_price(service))
 
     def compute_service_preference(self, service: Service) -> float:
-        if service.seller == self:
+        if service.seller is self:
             return -1.0
 
+        # How big a bite of the wallet the service is (0 = negligible, 1 = everything)
         affordability_penalty = (
-            service.price / self.balance if self.balance > 0 else 1.0
+            min(1.0, service.price / self.balance) if self.balance > 0 else 1.0
         )
 
-        discount_factor = (
-            (service.base_price - service.price) / service.price
-            if service.price > 0
-            else 0.0
+        # Positive when the service is cheaper than what people are used to, in [-1, 1]
+        discount_factor = max(
+            -1.0,
+            min(1.0, (service.reference_price - service.price) / service.reference_price),
         )
 
         return (
@@ -114,7 +119,7 @@ class Person(object):
         Args:
             service (Service): Service to update state
             preference (float): Preference of the service
-            price_in_local (float): Price of the service on local currency
+            price_in_local (float): Price of the service in local currency, tax included
         """
 
         is_demanding, wait_days = self.service_demand_state[service.id]
@@ -140,27 +145,40 @@ class Person(object):
             self.service_demand_state[service.id] = (False, wait_days + 1)
 
     def update_save_urge(self):
-        if random.random() < 0.05:
-            self.save_urge *= self.previous_balance / self.balance
-        self.save_urge = min(self.save_urge, 0.8)
+        """People save more after their balance shrinks and less after it grows."""
+        if self.balance > 0 and self.previous_balance > 0:
+            ratio = self.previous_balance / self.balance
+            ratio = min(max(ratio, 0.5), 2.0)
+            self.save_urge *= ratio**0.1
+        self.save_urge = min(max(self.save_urge, 0.05), 0.8)
 
     def try_buying(self):
-        bought = []
-        for service in self.service_preferences.keys():
-            if service.supply < 1:
-                continue
-            if self.service_preferences[service] < self.save_urge:
-                continue
+        """Buy the most preferred services, within today's budget."""
+        budget = (
+            max(0.0, self.balance)
+            * constants.DAILY_SPEND_SHARE
+            * (1 - self.save_urge)
+        )
+
+        candidates = [
+            service
+            for service, preference in self.service_preferences.items()
+            if preference >= self.save_urge and service.supply >= 1
+        ]
+        candidates.sort(key=lambda s: self.service_preferences[s], reverse=True)
+
+        for service in candidates:
+            if budget <= 0:
+                break
             if random.random() < 0.1:
                 continue
+            spent = self.buy(service, budget)
+            if spent > 0:
+                budget -= spent
+                # Diminishing appetite for something just bought
+                self.service_preferences[service] *= 0.5
 
-            if self.buy(service):
-                bought.append(service)
-
-        for service in bought:
-            self.service_preferences[service] *= self.service_preferences[service]
-
-    def buy(self, service: Service) -> bool:
+    def buy(self, service: Service, budget: float = float("inf")) -> float:
         """
         Attempts to purchase a service.
 
@@ -169,45 +187,36 @@ class Person(object):
         service sale operation.
 
         Returns:
-            bool: True if the purchase succeeds, False if insufficient funds.
+            float: Amount spent in local currency, 0 if the purchase failed.
         """
+        if service.supply < 1:
+            return 0.0
+
         price_in_local_currency = (
             service.price * service.currency.exchange_rate[self.country.currency]
         )
-        import_tax = self.country.import_taxes[service]
+        import_tax = self.country.import_taxes.get(service, 0.0)
         tax_included_local_price = price_in_local_currency * (1 + import_tax)
 
-        if tax_included_local_price > self.balance:
-            return False
-
-        if tax_included_local_price < 0:
-            return False
-            print(
-                "NEGATIVE PRICE",
-                service.price,
-                service.currency.exchange_rate[self.country.currency],
-                price_in_local_currency,
-                self.country.import_taxes[service],
-                self.name,
-                service.seller.name,
-            )
-            return False
+        if tax_included_local_price <= 0:
+            return 0.0
+        if tax_included_local_price > self.balance or tax_included_local_price > budget:
+            return 0.0
 
         service.can_buy_count += 1
-        if self.country != service.origin_country:
-            self.country.gdp -= price_in_local_currency
 
         self.balance -= tax_included_local_price
         self.bought_services_count += 1
 
         self.country.balance += price_in_local_currency * import_tax
         self.country.currency.demand -= price_in_local_currency
-        self.country.exports -= price_in_local_currency
+        if self.country is not service.origin_country:
+            self.country.imports += price_in_local_currency
 
         is_demanding, _ = self.service_demand_state[service.id]
         if is_demanding:
             service.demand -= 1
             self.service_demand_state[service.id] = (False, 0)
 
-        service.sale_operations()
-        return True
+        service.sale_operations(buyer_country=self.country)
+        return tax_included_local_price
