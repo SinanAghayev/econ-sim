@@ -22,7 +22,7 @@ class PPOBrain:
     """
 
     state_dim = 10
-    action_dim = 2  # (price change, production)
+    action_dim = 2  # (price change, stock target)
 
     def __init__(self):
         # PPO hyperparameters
@@ -45,6 +45,7 @@ class PPOBrain:
     def save(self, path=CHECKPOINT_PATH):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         checkpoint = {
+            "version": 2,
             "policy_state_dict": self.policy.state_dict(),
             "optimizer_state_dict": self.optimizer.state_dict(),
             "episode_rewards": self.episode_rewards,
@@ -58,7 +59,7 @@ class PPOBrain:
             print(f"No checkpoint found at {path}, starting fresh")
             return
         checkpoint = torch.load(path, weights_only=False)
-        if checkpoint.get("state_dim") != self.state_dim:
+        if checkpoint.get("state_dim") != self.state_dim or checkpoint.get("version") != 2:
             print("Checkpoint was made for a different state layout, starting fresh")
             return
         self.policy.load_state_dict(checkpoint["policy_state_dict"])
@@ -106,7 +107,7 @@ class PersonAI(Person):
             min(service.demand / 50.0, 2.0),
             np.clip(math.log(service.price / cost), -2, 3),
             np.clip(math.log(service.price / service.base_price), -3, 3),
-            min(service.previous_sold / 20.0, 2.0),
+            min(service.average_sales / 20.0, 2.0),
             np.clip(profit / (cost * 10.0), -2, 2),
             np.clip(math.log(max(service.origin_country.price_level, 1e-3)), -3, 3),
             min(max(self.balance, 0.0) / (cost * constants.MAX_SUPPLY_CHANGE * 5), 1.0),
@@ -147,12 +148,15 @@ class PersonAI(Person):
                 np.clip(service.price, constants.MIN_PRICE, constants.MAX_PRICE)
             )
 
-            # Production: positive = produce (pays wages), negative = discard stock
-            units = int(round(action[1].item() * constants.MAX_SUPPLY_CHANGE))
+            # Production: the action picks a stock target between 0 and
+            # 3 days of recent sales (+2 units); the AI produces the difference,
+            # at most MAX_SUPPLY_CHANGE units a day.
+            level = (action[1].item() + 1) / 2  # 0..1
+            expected = max(service.average_sales, service.previous_sold)
+            target = int(round(level * (3 * expected + 2)))
+            units = min(constants.MAX_SUPPLY_CHANGE, target - service.supply)
             if units > 0:
                 service.produce(units)
-            elif units < 0:
-                service.supply = max(0, service.supply + units)
 
     # --------------------------------------------------------------------- learning
     def get_reward(self, service: Service):
