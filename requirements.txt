@@ -1,4 +1,5 @@
-tkinter
+numpy
 matplotlib
-keyboard
-torch # if AI is enabled
+torch
+keyboard  # optional: V/B/A/S keyboard controls (needs root on Linux)
+# tkinter is needed for the live graphs; it ships with most Python installs

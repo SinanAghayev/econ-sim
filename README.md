@@ -12,9 +12,9 @@ Rather than using fixed heuristics, agents learn their strategies through intera
 
 - **Agent-Based Economic Simulation:** Individuals provide services with dynamic pricing and supply. Demand emerges from population behavior, and capital and production costs constrain decisions.
 
-- **Reinforcement Learning (PPO):** Actor–Critic architecture using Proximal Policy Optimization with a continuous action space for price and supply adjustments. Reward shaping is based on revenue, demand fulfillment, and sustainability.
+- **Reinforcement Learning (PPO):** Actor–Critic architecture using Proximal Policy Optimization with a continuous action space for price and stock decisions. The reward is the service's daily profit.
 
-- **Adaptive AI Agents:** Agents learn pricing and production strategies over time, balancing exploration and exploitation via entropy regularization. A shared policy is used across multiple services per agent.
+- **Adaptive AI Agents:** Agents learn pricing and production strategies over time, balancing exploration and exploitation via entropy regularization. A shared policy is used across multiple services per agent, with a separate trajectory per service.
 
 - **Real-Time Visualization:** Live graphs display the evolution of price, demand, supply, and balance during the simulation. Visualization can be toggled at runtime.
 
@@ -28,42 +28,75 @@ NumPy
 Matplotlib  
 Custom entity-based simulation framework  
 
+## How the economy works
+
+Every simulated day:
+
+1. **Book-keeping**: yesterday's revenue, costs and sales are stored; customers' reference prices drift towards current prices.
+2. **The AI seller acts** (Person_0, if enabled): for each of its services it picks a price change (up to +-10%) and a stock target, and produces the difference.
+3. **Households shop**: each person scores every service (age/gender fit, randomness, affordability, discount versus the price they are used to) and buys the ones they like most, within a daily budget plus at most one bigger purchase from savings.
+4. **Governments** pay out the wage pool, pay transfers to residents and buy government services. They are funded by a 10% sales tax and import taxes on foreign services.
+5. **Rule-based sellers** reprice from sell-through (selling out raises the price, unsold stock lowers it, never below cost + 25%) and restock for expected sales.
+6. **Stock** costs a little to hold and part of it spoils.
+
+Production is the only source of wages: every unit a business produces costs money, and that money is paid to the residents of the producer's country. Money therefore circulates instead of appearing or disappearing.
+
 ## Getting Started
 ### Prerequisites
 
-Python 3.x  
-Required packages listed in requirements.txt  
+Python 3.10+
+Required packages listed in requirements.txt
 
 ### Installation
 
-Clone the repository:
-
-`git clone https://github.com/yourusername/EconSimPython.git`
-
-Navigate to the project directory:
-
-`cd EconSimPython`
-
-Install dependencies:
-
+`git clone https://github.com/SinanAghayev/econ-sim.git`
+`cd econ-sim`
 `pip install -r requirements.txt`
 
 ### Running the Simulation
 
-Run the main simulation loop:
+With live graphs:
 
-`python main.py`
+`python -m src.main`
 
-The simulation progresses in discrete time steps (“days”), updating service prices, supply levels, demand, and agent balances.
+Headless (no tkinter or keyboard needed), e.g. 20 training episodes:
 
-Core economic parameters can be adjusted in:
+`python -m src.main --headless --episodes 20`
 
-`src/data_types/constants.py`
+Useful options:
 
-### Controls
+| Option | What it does |
+|---|---|
+| `--days N` | Days per episode (default 100) |
+| `--rule-based` | Person_0 uses the rule-based seller instead of PPO |
+| `--eval` | Use the trained policy without exploring or learning |
+| `--print-rate 0.1` | Governments print 10% of the money supply per day |
+| `--wealth-tax 0.01` | 1% daily tax on balances above 3x the country average |
+| `--seed N` | Reproducible world |
+| `--run-name NAME` | Daily metrics go to `runs/NAME/metrics.csv` |
 
-V — Run simulation with visualization enabled  
-B — Run simulation without graphics
+Faster training with several worlds in parallel:
+
+`python -m src.train_parallel --iterations 30 --workers 3`
+
+The policy is saved to `data/networks/ppo_agent.pt` and loaded automatically.
+
+Core economic parameters are in `src/data_types/constants.py`.
+
+### Controls (graph mode)
+
+V: graphs on, B: graphs off, S/A: pause/resume (needs the `keyboard` package)
+
+### Metrics
+
+Each run writes one row per day to `runs/<run-name>/metrics.csv`: units sold, household and treasury money, total money in currency-0 terms, share of broke people, Gini coefficient, price index, supply and demand, and the AI's revenue, costs and prices.
+
+## Results (seed 7, 150 days unless noted)
+
+- With the money loop in place, the economy is stable: about 800 purchases a day, 1-2% of people broke, prices +7% over 150 days.
+- Printing 10% of the money supply per day: prices +239%. Printing 2% per day: prices barely move but sales grow about 6x, because businesses can expand without a capacity limit (a known simplification).
+- The old save-urge update (measured right after shopping) makes purchases fall from ~750 to under 20 a day while savings double.
+- PPO seller trained on 90 random 100-day economies (`python -m src.train_parallel`), then tested on 6 unseen worlds against the rule-based seller running the same 5 businesses: it earned more in 5 of 6, on average about 2x (46k vs 22k). It prices lower (15-50% above cost vs 35-80%) and sells up to 3x more units. The trained policy is included at `data/networks/ppo_agent.pt`.
 
 ## Learning Outcomes
 
@@ -77,9 +110,10 @@ Designing simulations around interacting economic entities
 ## Future Improvements
 
 Multi-agent competition and market dynamics
-Episode termination logic and curriculum learning
+Capacity limits (workers, machines) so production can't grow without bound
 More realistic consumer behavior models
 External market shocks and policy interventions
+Faster (vectorized) household decisions
 
 ## Contributing
 
