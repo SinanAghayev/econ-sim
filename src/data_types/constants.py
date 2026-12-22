@@ -18,14 +18,18 @@ MAX_SUPPLY_CHANGE = 10  # AI can produce or discard at most this many units per 
 # paid out as wages in the producer's country, so it is never destroyed.
 MIN_COST_RATIO = 0.4
 MAX_COST_RATIO = 0.8
-MIN_MARKUP = 1.05  # Rule-based sellers never price below cost * MIN_MARKUP
+MIN_MARKUP = 1.25  # Rule-based sellers never price below cost * MIN_MARKUP
 HOLDING_COST_RATIO = 0.01  # Storing one unsold unit for a day costs 1% of its unit cost
-SPOILAGE_RATE = 0.10  # Services are perishable: 10% of unsold stock expires every day
+SPOILAGE_RATE = 0.05  # Services are perishable: 5% of unsold stock expires every day
+RESTOCK_SALES_MULTIPLIER = 1.5  # Rule-based sellers stock 1.5 days of average sales...
+RESTOCK_DEMAND_SHARE = 0.05  # ...plus a small share of the people who say they want it...
+RESTOCK_BUFFER = 2  # ...plus a couple of units (more after selling out)
+INVESTMENT_COST_SHARE = 0.5  # Growing daily capacity by 10% costs half a day of full production
 
 # --- Prices -------------------------------------------------------------------
 PRICE_ADJUST_PROBABILITY = 0.3  # Prices are sticky: a seller reprices on ~30% of days
 PRICE_ADJUST_SPEED = 0.05  # Max relative price move per repricing for rule-based sellers
-TARGET_SELL_THROUGH = 0.6  # Rule-based sellers raise prices when they sell more than this share of stock
+TARGET_SELL_THROUGH = 0.4  # Rule-based sellers raise prices when they sell more than this share of stock
 
 # --- Households ---------------------------------------------------------------
 DAILY_SPEND_SHARE = 0.2  # A person spends at most this share of balance (times 1 - save urge) per day

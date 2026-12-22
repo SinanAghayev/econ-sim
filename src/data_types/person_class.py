@@ -128,7 +128,7 @@ class Person(object):
         if (
             not is_demanding
             and preference > self.save_urge
-            and price_in_local < self.balance
+            and price_in_local < self.balance * (1 - self.save_urge)
             and wait_days > 3
         ):
             service.demand += 1
@@ -136,7 +136,7 @@ class Person(object):
 
         elif (
             preference < self.save_urge  # Would rather save money than buy
-            or price_in_local > self.balance  # Insufficient funds
+            or price_in_local > self.balance * (1 - self.save_urge)  # Can't afford it
         ) and is_demanding:
             service.demand -= 1
             self.service_demand_state[service.id] = (False, 0)
@@ -153,12 +153,17 @@ class Person(object):
         self.save_urge = min(max(self.save_urge, 0.05), 0.8)
 
     def try_buying(self):
-        """Buy the most preferred services, within today's budget."""
+        """Buy the most preferred services within today's budget.
+
+        Besides the daily budget, a person may make one bigger purchase a day,
+        paid from savings (up to the part of the balance they are willing to spend).
+        """
         budget = (
             max(0.0, self.balance)
             * constants.DAILY_SPEND_SHARE
             * (1 - self.save_urge)
         )
+        big_purchase_allowed = True
 
         candidates = [
             service
@@ -168,15 +173,21 @@ class Person(object):
         candidates.sort(key=lambda s: self.service_preferences[s], reverse=True)
 
         for service in candidates:
-            if budget <= 0:
-                break
             if random.random() < 0.1:
                 continue
-            spent = self.buy(service, budget)
+            spent = self.buy(service, budget) if budget > 0 else 0.0
             if spent > 0:
                 budget -= spent
+            elif big_purchase_allowed:
+                spent = self.buy(service, max(0.0, self.balance) * (1 - self.save_urge))
+                if spent > 0:
+                    big_purchase_allowed = False
+                    budget = min(budget, max(0.0, self.balance) * constants.DAILY_SPEND_SHARE)
+            if spent > 0:
                 # Diminishing appetite for something just bought
                 self.service_preferences[service] *= 0.5
+            if budget <= 0 and not big_purchase_allowed:
+                break
 
     def buy(self, service: Service, budget: float = float("inf")) -> float:
         """

@@ -171,14 +171,22 @@ class Service(object):
             self.supply = max(0, self.supply - expired)
 
     def adjust_supply(self) -> None:
-        """Rule-based sellers stock for expected sales plus part of the waiting customers."""
+        """Rule-based sellers stock for expected sales plus a small buffer."""
         sold_out = self.supply_before_sales > 0 and self.supply == 0
-        # Customers are queueing and we keep selling out: grow capacity
-        if sold_out and self.demand > 2 * self.new_supply:
+        target = int(
+            self.average_sales * constants.RESTOCK_SALES_MULTIPLIER
+            + constants.RESTOCK_DEMAND_SHARE * max(0, self.demand)
+        )
+        # Only carry a buffer for things that actually sell; slow sellers keep 1 unit on the shelf
+        if self.average_sales >= 0.5:
+            target += constants.RESTOCK_BUFFER
+        elif self.demand > 0:
+            target = max(target, 1)
+        if sold_out:
+            target += constants.RESTOCK_BUFFER
+        # Keep selling out and can't produce enough per day: grow capacity
+        if sold_out and target > self.new_supply:
             self.invest()
-
-        # Expected sales plus part of the customers who say they want it
-        target = int(self.average_sales * 1.5 + 0.3 * max(0, self.demand)) + 1
         if self.supply < target:
             self.produce(min(self.new_supply, target - self.supply))
 
@@ -187,7 +195,7 @@ class Service(object):
 
         The investment is spent in the origin country (wages), not destroyed.
         """
-        investment_cost = self.new_supply * self.cost_of_new_supply
+        investment_cost = self.new_supply * self.cost_of_new_supply * constants.INVESTMENT_COST_SHARE
         if self.seller.balance > investment_cost * 2:
             self.seller.balance -= investment_cost
             self.origin_country.pay_wages(investment_cost)
