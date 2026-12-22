@@ -1,309 +1,269 @@
 import os
+import math
 import torch
 import torch.nn as nn
 import torch.optim as optim
-import random
 import numpy as np
-from collections import deque
 
 import src.data_types.constants as constants
 import src.data_types.config as config
-import src.data_types.data_collections as data_collections
 from src.data_types.person_class import Person
 from src.data_types.service_class import Service
 
 
-class PersonAI(Person):
-    def initVariables(self):
+CHECKPOINT_PATH = "data/networks/ppo_agent.pt"
+
+
+class PPOBrain:
+    """Policy, optimizer and hyperparameters shared by every PersonAI instance.
+
+    The world (and the PersonAI object) is rebuilt every episode, but the brain is
+    created once per process, so learning carries over between episodes.
+    """
+
+    state_dim = 10
+    action_dim = 2  # (price change, production)
+
+    def __init__(self):
         # PPO hyperparameters
-        self.gamma = 0.99  # Discount factor
+        self.gamma = 0.97  # Discount factor (daily)
         self.gae_lambda = 0.95  # GAE lambda
         self.clip_epsilon = 0.2  # PPO clip parameter
-        self.entropy_coef = 0.01  # Entropy bonus coefficient
+        self.entropy_coef = 0.005  # Entropy bonus coefficient
         self.value_coef = 0.5  # Value loss coefficient
         self.max_grad_norm = 0.5  # Gradient clipping
-        self.n_epochs = 4  # Number of epochs per update
+        self.n_epochs = 6  # Number of epochs per update
         self.mini_batch_size = 64  # Mini-batch size for updates
-        self.update_frequency = 128  # Steps before policy update
 
-        # Network architecture
-        self.state_dim = 8
-        self.action_dim = 2  # (price change, supply change)
-
-        # Initialize policy network
         self.policy = ActorCritic(self.state_dim, self.action_dim)
         self.optimizer = optim.Adam(self.policy.parameters(), lr=3e-4)
-
-        # Memory for storing trajectories
-        self.memory = PPOMemory()
-
-        # Training statistics
-        self.steps_since_update = 0
         self.episode_rewards = []
 
-    def get_state(self, service: Service):
-        """Convert service state to normalized feature vector"""
-        state = [
-            service.demand / (constants.PEOPLE_COUNT + 1e-8),
-            service.supply / (constants.PEOPLE_COUNT + 1e-8),
-            (service.demand - service.supply) / (constants.PEOPLE_COUNT + 1e-8),
-            service.price / (constants.MAX_PRICE + 1e-8),
-            (service.price - service.previous_price) / (constants.MAX_PRICE + 1e-8),
-            service.revenue / (service.price * constants.PEOPLE_COUNT + 1e-8),
-            (service.revenue - service.previous_revenue)
-            / (service.price * constants.PEOPLE_COUNT + 1e-8),
-            service.bought_recently_count / (constants.PEOPLE_COUNT + 1e-8),
-        ]
-        return np.array(state, dtype=np.float32)
+        if config.READ_NETWORKS_FROM_FILE:
+            self.load()
 
-    def decide_action(self):
-        """Sample actions from the policy for all services"""
+    def save(self, path=CHECKPOINT_PATH):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        checkpoint = {
+            "policy_state_dict": self.policy.state_dict(),
+            "optimizer_state_dict": self.optimizer.state_dict(),
+            "episode_rewards": self.episode_rewards,
+            "state_dim": self.state_dim,
+        }
+        torch.save(checkpoint, path)
+        print(f"Model saved to {path}")
+
+    def load(self, path=CHECKPOINT_PATH):
+        if not os.path.exists(path):
+            print(f"No checkpoint found at {path}, starting fresh")
+            return
+        checkpoint = torch.load(path, weights_only=False)
+        if checkpoint.get("state_dim") != self.state_dim:
+            print("Checkpoint was made for a different state layout, starting fresh")
+            return
+        self.policy.load_state_dict(checkpoint["policy_state_dict"])
+        self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        self.episode_rewards = checkpoint.get("episode_rewards", [])
+        print(f"Model loaded from {path}")
+
+
+class PersonAI(Person):
+    """A seller whose prices and production are chosen by a PPO policy.
+
+    One shared policy controls every service the AI owns. Each service keeps its
+    own trajectory, so advantages are computed along that service's timeline.
+    The reward is the service's daily profit (revenue minus production and
+    holding costs), scaled by its unit cost.
+    """
+
+    brain: PPOBrain = None
+
+    def initVariables(self):
+        if PersonAI.brain is None:
+            PersonAI.brain = PPOBrain()
+        self.brain = PersonAI.brain
+        self.policy = self.brain.policy
+        self.optimizer = self.brain.optimizer
+
+        # One trajectory buffer per service
+        self.memory = {}
+        self.steps = 0
+        self.episode_reward = 0.0
+        self.episode_profit = 0.0
         self.current_actions = {}
         self.current_log_probs = {}
         self.current_values = {}
         self.current_states = {}
 
+    # ----------------------------------------------------------------- observation
+    def get_state(self, service: Service):
+        """Convert service state to a normalized feature vector"""
+        cost = max(service.cost_of_new_supply, 1e-6)
+        profit = service.previous_revenue - service.previous_costs
+        state = [
+            service.demand / (service.demand + service.supply + 1),
+            min(service.supply / 50.0, 2.0),
+            min(service.demand / 50.0, 2.0),
+            np.clip(math.log(service.price / cost), -2, 3),
+            np.clip(math.log(service.price / service.base_price), -3, 3),
+            min(service.previous_sold / 20.0, 2.0),
+            np.clip(profit / (cost * 10.0), -2, 2),
+            np.clip(math.log(max(service.origin_country.price_level, 1e-3)), -3, 3),
+            min(max(self.balance, 0.0) / (cost * constants.MAX_SUPPLY_CHANGE * 5), 1.0),
+            (constants.day % constants.MAX_DAY) / constants.MAX_DAY,
+        ]
+        return np.array(state, dtype=np.float32)
+
+    # ----------------------------------------------------------------------- acting
+    def decide_action(self):
+        """Sample actions from the policy for all services"""
         for service in self.provided_services:
             state = self.get_state(service)
-            state_tensor = torch.tensor(state, dtype=torch.float32).unsqueeze(0)
+            state_tensor = torch.tensor(state).unsqueeze(0)
 
-            # Get policy predictions
             with torch.no_grad():
                 mean, std, value = self.policy(state_tensor)
-                dist = torch.distributions.Normal(mean, std)
-                action = dist.sample()
-                log_prob = dist.log_prob(action).sum(dim=-1)
+                if config.AI_TRAINING:
+                    dist = torch.distributions.Normal(mean, std)
+                    action = dist.sample()
+                    log_prob = dist.log_prob(action).sum(dim=-1)
+                else:
+                    action = mean
+                    log_prob = torch.zeros(1)
 
-            # Store for later use
-            self.current_states[service.name] = state
-            self.current_actions[service.name] = action.squeeze(0)
-            self.current_log_probs[service.name] = log_prob.squeeze(0)
-            self.current_values[service.name] = value.squeeze(0)
+            self.current_states[service.id] = state
+            self.current_actions[service.id] = action.squeeze(0)
+            self.current_log_probs[service.id] = log_prob.squeeze(0)
+            self.current_values[service.id] = value.squeeze()
 
     def apply_action(self):
         """Apply the sampled actions to services"""
         for service in self.provided_services:
-            action = self.current_actions[service.name]
+            action = self.current_actions[service.id].clamp(-1.0, 1.0)
 
-            # Convert action from [-1, 1] range to actual changes
-            delta_price = action[0].item() * constants.MAX_PRICE_CHANGE
-            delta_supply = action[1].item() * constants.MAX_SUPPLY_CHANGE
+            # Price: relative change of at most MAX_PRICE_CHANGE per day
+            service.price *= 1 + action[0].item() * constants.MAX_PRICE_CHANGE
+            service.price = float(
+                np.clip(service.price, constants.MIN_PRICE, constants.MAX_PRICE)
+            )
 
-            # Apply price change with bounds
-            new_price = service.price + delta_price
-            service.price = np.clip(new_price, constants.MIN_PRICE, constants.MAX_PRICE)
+            # Production: positive = produce (pays wages), negative = discard stock
+            units = int(round(action[1].item() * constants.MAX_SUPPLY_CHANGE))
+            if units > 0:
+                service.produce(units)
+            elif units < 0:
+                service.supply = max(0, service.supply + units)
 
-            # Apply supply change with cost consideration
-            supply_cost = max(0, delta_supply) * service.cost_of_new_supply
-
-            if delta_supply > 0 and self.balance >= supply_cost:
-                # Buying new supply
-                service.supply += int(delta_supply)
-                self.balance -= supply_cost
-            elif delta_supply < 0:
-                # Reducing supply (sell back at half cost)
-                reduction = int(abs(delta_supply))
-                actual_reduction = min(reduction, service.supply)
-                service.supply -= actual_reduction
-                self.balance += actual_reduction * service.cost_of_new_supply * 0.5
-
-            # Ensure supply is non-negative
-            service.supply = max(0, service.supply)
+    # --------------------------------------------------------------------- learning
+    def get_reward(self, service: Service):
+        """Daily profit of the service, in units of 10x its production cost."""
+        profit = service.revenue - service.costs
+        return profit / (max(service.cost_of_new_supply, 1e-6) * 10.0)
 
     def store_reward(self):
-        """Store transitions in memory after actions are taken"""
+        """Store transitions in memory after the day has been simulated"""
         for service in self.provided_services:
             reward = self.get_reward(service)
+            self.episode_reward += reward
+            self.episode_profit += service.revenue - service.costs
 
-            self.memory.store(
-                state=torch.tensor(
-                    self.current_states[service.name], dtype=torch.float32
-                ),
-                action=self.current_actions[service.name],
-                log_prob=self.current_log_probs[service.name],
-                value=self.current_values[service.name],
+            buffer = self.memory.setdefault(service.id, PPOMemory())
+            buffer.store(
+                state=torch.tensor(self.current_states[service.id]),
+                action=self.current_actions[service.id],
+                log_prob=self.current_log_probs[service.id],
+                value=self.current_values[service.id],
                 reward=reward,
-                done=False,  # You can set this based on episode termination
+                done=False,
             )
-
-        self.steps_since_update += 1
+        self.steps += 1
 
     def should_update(self):
-        """Check if we have enough data to perform a policy update"""
-        return self.steps_since_update >= self.update_frequency
+        """Update once per episode, on its last day"""
+        return config.AI_TRAINING and (constants.day + 1) % constants.MAX_DAY == 0
 
     def update_policy(self):
-        """Perform PPO update on collected trajectories"""
-        if len(self.memory.states) == 0:
+        """Perform a PPO update on the trajectories collected this episode"""
+        if not self.memory:
             return
 
-        # Convert memory to tensors
-        states = torch.stack(self.memory.states)
-        actions = torch.stack(self.memory.actions)
-        old_log_probs = torch.stack(self.memory.log_probs).detach()
-        values = torch.stack(self.memory.values).squeeze(-1).detach()
-        rewards = torch.tensor(self.memory.rewards, dtype=torch.float32)
-        dones = torch.tensor(self.memory.dones, dtype=torch.float32)
+        states, actions, old_log_probs, returns, advantages = [], [], [], [], []
+        for buffer in self.memory.values():
+            if len(buffer) == 0:
+                continue
+            buffer.dones[-1] = True  # Episode ends
+            values = torch.stack(buffer.values).detach().reshape(-1)
+            rewards = torch.tensor(buffer.rewards, dtype=torch.float32)
+            dones = torch.tensor(buffer.dones, dtype=torch.float32)
+            ret, adv = self.compute_gae(rewards, values, dones)
+            states.append(torch.stack(buffer.states))
+            actions.append(torch.stack(buffer.actions))
+            old_log_probs.append(torch.stack(buffer.log_probs).detach().reshape(-1))
+            returns.append(ret)
+            advantages.append(adv)
 
-        # Compute returns and advantages using GAE
-        returns, advantages = self.compute_gae(rewards, values, dones)
-
-        # Normalize advantages
+        states = torch.cat(states)
+        actions = torch.cat(actions)
+        old_log_probs = torch.cat(old_log_probs)
+        returns = torch.cat(returns)
+        advantages = torch.cat(advantages)
         advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
 
-        # Multiple epochs of optimization
         dataset_size = len(states)
+        brain = self.brain
+        for _ in range(brain.n_epochs):
+            indices = np.random.permutation(dataset_size)
+            for start in range(0, dataset_size, brain.mini_batch_size):
+                batch = indices[start : start + brain.mini_batch_size]
 
-        for epoch in range(self.n_epochs):
-            # Shuffle indices for mini-batch sampling
-            indices = np.arange(dataset_size)
-            np.random.shuffle(indices)
-
-            # Process mini-batches
-            for start in range(0, dataset_size, self.mini_batch_size):
-                end = min(start + self.mini_batch_size, dataset_size)
-                batch_indices = indices[start:end]
-
-                # Get mini-batch data
-                batch_states = states[batch_indices]
-                batch_actions = actions[batch_indices]
-                batch_old_log_probs = old_log_probs[batch_indices]
-                batch_advantages = advantages[batch_indices]
-                batch_returns = returns[batch_indices]
-                batch_values = values[batch_indices]
-
-                # Forward pass
-                mean, std, new_values = self.policy(batch_states)
+                mean, std, new_values = self.policy(states[batch])
                 dist = torch.distributions.Normal(mean, std)
-                new_log_probs = dist.log_prob(batch_actions).sum(dim=-1)
-                entropy = dist.entropy().mean()
+                new_log_probs = dist.log_prob(actions[batch]).sum(dim=-1)
+                entropy = dist.entropy().sum(dim=-1).mean()
 
-                # Compute PPO actor loss
-                ratio = torch.exp(new_log_probs - batch_old_log_probs)
-                surr1 = ratio * batch_advantages
+                ratio = torch.exp(new_log_probs - old_log_probs[batch])
+                surr1 = ratio * advantages[batch]
                 surr2 = (
-                    torch.clamp(ratio, 1.0 - self.clip_epsilon, 1.0 + self.clip_epsilon)
-                    * batch_advantages
+                    torch.clamp(ratio, 1.0 - brain.clip_epsilon, 1.0 + brain.clip_epsilon)
+                    * advantages[batch]
                 )
                 actor_loss = -torch.min(surr1, surr2).mean()
+                critic_loss = 0.5 * (returns[batch] - new_values.squeeze(-1)).pow(2).mean()
 
-                # Compute clipped value loss
-                new_values_squeezed = new_values.squeeze(-1)
-                value_pred_clipped = batch_values + torch.clamp(
-                    new_values_squeezed - batch_values,
-                    -self.clip_epsilon,
-                    self.clip_epsilon,
-                )
-                value_loss_unclipped = (batch_returns - new_values_squeezed).pow(2)
-                value_loss_clipped = (batch_returns - value_pred_clipped).pow(2)
-                critic_loss = (
-                    0.5 * torch.max(value_loss_unclipped, value_loss_clipped).mean()
-                )
-
-                # Total loss
                 loss = (
                     actor_loss
-                    + self.value_coef * critic_loss
-                    - self.entropy_coef * entropy
+                    + brain.value_coef * critic_loss
+                    - brain.entropy_coef * entropy
                 )
 
-                # Optimization step
                 self.optimizer.zero_grad()
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(
-                    self.policy.parameters(), self.max_grad_norm
-                )
+                torch.nn.utils.clip_grad_norm_(self.policy.parameters(), brain.max_grad_norm)
                 self.optimizer.step()
 
-        # Clear memory after update
-        self.memory.clear()
-        self.steps_since_update = 0
+        brain.episode_rewards.append(self.episode_reward)
+        self.memory = {}
 
     def compute_gae(self, rewards, values, dones):
-        """Compute Generalized Advantage Estimation"""
-        advantages = []
-        gae = 0
-
-        # Add a zero value for the terminal state
-        next_values = torch.cat([values[1:], torch.tensor([0.0])])
-
+        """Compute Generalized Advantage Estimation along one service's timeline"""
+        gamma, lam = self.brain.gamma, self.brain.gae_lambda
+        advantages = torch.zeros_like(rewards)
+        gae = 0.0
         for t in reversed(range(len(rewards))):
-            # TD error
-            delta = (
-                rewards[t] + self.gamma * next_values[t] * (1 - dones[t]) - values[t]
-            )
-
-            # GAE
-            gae = delta + self.gamma * self.gae_lambda * (1 - dones[t]) * gae
-            advantages.insert(0, gae)
-
-        advantages = torch.tensor(advantages, dtype=torch.float32)
+            next_value = 0.0 if t == len(rewards) - 1 else values[t + 1]
+            delta = rewards[t] + gamma * next_value * (1 - dones[t]) - values[t]
+            gae = delta + gamma * lam * (1 - dones[t]) * gae
+            advantages[t] = gae
         returns = advantages + values
-
         return returns, advantages
-
-    def get_reward(self, service: Service):
-        """Compute reward for a service based on performance"""
-        reward = 0.0
-
-        # Reward for units sold
-        reward += service.bought_recently_count
-
-        # Revenue-based reward
-        if service.revenue > service.previous_revenue:
-            reward += 4.0
-        elif service.revenue < service.previous_revenue:
-            reward -= 1.0
-
-        # Penalize zero revenue
-        if service.revenue <= 0:
-            reward -= 10.0
-
-        # Penalize pricing below cost
-        if service.price < service.cost_of_new_supply:
-            reward -= 3.0
-
-        # Reward for meeting demand (supply-demand balance)
-        if max(service.demand, service.supply) > 0:
-            # Penalize excess supply
-            if service.supply > service.demand:
-                excess_ratio = (service.supply - service.demand) / (
-                    service.supply + 1e-8
-                )
-                reward -= excess_ratio * 1.0
-
-        # Reward for maintaining stock
-        if service.supply > 0:
-            reward += 3.0
-
-        return reward
 
     def save(self):
         """Save the policy network"""
-        save_dir = "data/networks"
-        os.makedirs(save_dir, exist_ok=True)
-
-        checkpoint = {
-            "policy_state_dict": self.policy.state_dict(),
-            "optimizer_state_dict": self.optimizer.state_dict(),
-            "episode_rewards": self.episode_rewards,
-        }
-
-        torch.save(checkpoint, f"{save_dir}/ppo_agent.pt")
-        print(f"Model saved to {save_dir}/ppo_agent.pt")
+        self.brain.save()
 
     def load(self):
         """Load the policy network"""
-        checkpoint_path = "data/networks/ppo_agent.pt"
-
-        if os.path.exists(checkpoint_path):
-            checkpoint = torch.load(checkpoint_path)
-            self.policy.load_state_dict(checkpoint["policy_state_dict"])
-            self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
-            self.episode_rewards = checkpoint.get("episode_rewards", [])
-            print(f"Model loaded from {checkpoint_path}")
-        else:
-            print(f"No checkpoint found at {checkpoint_path}, starting fresh")
+        self.brain.load()
 
 
 class ActorCritic(nn.Module):
@@ -312,46 +272,40 @@ class ActorCritic(nn.Module):
     def __init__(self, input_dim, output_dim):
         super().__init__()
 
-        # Shared feature extraction
         self.shared = nn.Sequential(
             nn.Linear(input_dim, 128),
-            nn.ReLU(),
+            nn.Tanh(),
         )
 
         # Actor network (policy)
         self.actor_mean = nn.Sequential(
             nn.Linear(128, 64),
-            nn.ReLU(),
+            nn.Tanh(),
             nn.Linear(64, output_dim),
             nn.Tanh(),  # Output in [-1, 1]
         )
 
-        # Learnable log standard deviation
-        self.log_std = nn.Parameter(torch.zeros(output_dim))
+        # Learnable log standard deviation (starts at std ~0.6)
+        self.log_std = nn.Parameter(torch.full((output_dim,), -0.5))
 
         # Critic network (value function)
         self.critic = nn.Sequential(
             nn.Linear(128, 64),
-            nn.ReLU(),
+            nn.Tanh(),
             nn.Linear(64, 1),
         )
 
     def forward(self, obs):
         """Forward pass through both actor and critic"""
         shared_features = self.shared(obs)
-
-        # Actor outputs
         mean = self.actor_mean(shared_features)
-        std = torch.exp(self.log_std).clamp(min=1e-6, max=2.0)
-
-        # Critic output
+        std = torch.exp(self.log_std).clamp(min=0.05, max=1.0).expand_as(mean)
         value = self.critic(shared_features)
-
         return mean, std, value
 
 
 class PPOMemory:
-    """Memory buffer for storing trajectories"""
+    """Memory buffer for storing one trajectory"""
 
     def __init__(self):
         self.states = []
