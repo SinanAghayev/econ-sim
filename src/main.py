@@ -1,5 +1,7 @@
-import sys
+import argparse
 import os
+import sys
+import time
 
 # Add the project root to the Python path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -11,23 +13,21 @@ import src.data_types.data_collections as data_collections
 import src.utils.initialize as initialize
 import src.utils.update_utils as update_utils
 import src.utils.io_utils as io_utils
-import src.utils.graph_utils as graph_utils
-from src.utils.graph import RealTimeGraph
-
-# Add the project root to the Python path
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+from src.utils.metrics import MetricsWriter, snapshot
+from src.data_types.person_ai_class import PersonAI
 
 show_index = 0
 
 
-def episode(i):
-    RealTimeGraph.graph_count = 0
-    day = 0
-    initialize.start()
-    print(f"Episode {i} started")
+def setup_graphs():
+    # Imported here so headless runs don't need tkinter or a display
+    import src.utils.graph_utils as graph_utils
+    from src.utils.graph import RealTimeGraph
 
+    RealTimeGraph.graph_count = 0
     p = data_collections.all_people[0]
-    # Balance of people
+    shown = lambda: data_collections.all_people[show_index].provided_services
+
     graph_utils.initialize_new_graph(
         lambda: [
             person.balance / p.country.currency.exchange_rate[person.country.currency]
@@ -36,108 +36,109 @@ def episode(i):
         constants.PEOPLE_COUNT,
         "People Balance",
     )
-    # Prices of services of given person
-    graph_utils.initialize_new_graph(
-        lambda: [
-            service.price
-            for service in data_collections.all_people[show_index].provided_services
-        ],
-        len(data_collections.all_people[show_index].provided_services),
-        "Service Price",
-    )
-    # Demands of services of given person
-    graph_utils.initialize_new_graph(
-        lambda: [
-            service.demand
-            for service in data_collections.all_people[show_index].provided_services
-        ],
-        len(data_collections.all_people[show_index].provided_services),
-        "Service Demand",
-    )
-    # Supplies of services of given person
-    graph_utils.initialize_new_graph(
-        lambda: [
-            service.supply_before_sales
-            for service in data_collections.all_people[show_index].provided_services
-        ],
-        len(data_collections.all_people[show_index].provided_services),
-        "Service Supply",
-    )
-    # Count of recently bought services of given person
-    graph_utils.initialize_new_graph(
-        lambda: [
-            serv.bought_recently_count
-            for serv in data_collections.all_people[show_index].provided_services
-        ],
-        len(data_collections.all_people[show_index].provided_services),
-        "Service Bought Recently Count",
-    )
-    # Revenues from services of given person
-    graph_utils.initialize_new_graph(
-        lambda: [
-            service.revenue
-            for service in data_collections.all_people[show_index].provided_services
-        ],
-        len(data_collections.all_people[show_index].provided_services),
-        "Service Revenue",
-    )
-    """
-    initialize_new_graph(
-        lambda: [c.balance for c in allCountries], COUNTRY_COUNT, "Country Balance"
-    )
-    initialize_new_graph(
-        lambda: [c.inflation for c in allCountries], COUNTRY_COUNT, "Country Inflation"
-    )"""
+    for title, getter in [
+        ("Service Price", lambda s: s.price),
+        ("Service Demand", lambda s: s.demand),
+        ("Service Supply", lambda s: s.supply_before_sales),
+        ("Service Bought Recently Count", lambda s: s.bought_recently_count),
+        ("Service Revenue", lambda s: s.revenue),
+    ]:
+        graph_utils.initialize_new_graph(
+            lambda getter=getter: [getter(s) for s in shown()], len(shown()), title
+        )
     graph_utils.initialize_new_graph(
         lambda: [c.value for c in data_collections.all_currencies],
         constants.COUNTRY_COUNT,
         "Currency Value",
     )
+    return graph_utils
 
+
+def episode(i, metrics=None):
+    initialize.start()
+    print(f"Episode {i} started")
+
+    graph_utils = setup_graphs() if config.VISUALIZE_GRAPHS else None
     agent = data_collections.all_people[0]
+    if not isinstance(agent, PersonAI):
+        agent = None
 
-    while True:
-        agent.decide_action()
-        agent.apply_action()
+    for day in range(constants.MAX_DAY):
+        update_utils.simulate_day(day, agent)
 
-        update_utils.update(day)
-        update_utils.after_update()
+        if metrics is not None:
+            metrics.write(snapshot(day, i))
 
-        agent.store_reward()
-        if agent.should_update():
-            agent.update_policy()
-
-        # Visualizing
-        if config.VISUALIZE_GRAPHS:
+        if config.VISUALIZE_GRAPHS and graph_utils is not None:
             graph_utils.update_graphs(day)
 
-        # IO Functions
         io_utils.check_keyboard()
 
-        # Printing
-        if day % 50 == 0:
-            print("Day: ", day, " Balance: ", data_collections.all_people[0].balance)
+        if day % 25 == 0:
+            print("Day:", day, " AI balance:", round(data_collections.all_people[0].balance, 1))
 
-        # Do finishing simulation operations
-        if (day + 1) % constants.MAX_DAY == 0:
-            graph_utils.close_graphs()
-            print(f"AI balance: {data_collections.all_people[0].balance}")
-            break
+    if graph_utils is not None:
+        graph_utils.close_graphs()
 
-        day += 1
+    if agent is not None:
+        print(
+            f"AI balance: {agent.balance:.1f}  episode profit: {agent.episode_profit:.1f}  "
+            f"reward: {agent.episode_reward:.2f}"
+        )
 
 
-print("Starting simulation...")
-i = 0
-while True:
-    episode(i)
-    print(f"Episode {i} finished")
+def parse_args():
+    parser = argparse.ArgumentParser(description="Agent-based economic simulation")
+    parser.add_argument("--headless", action="store_true", help="No graphs, no keyboard")
+    parser.add_argument("--episodes", type=int, default=0, help="0 = run forever")
+    parser.add_argument("--days", type=int, default=constants.MAX_DAY, help="Days per episode")
+    parser.add_argument("--rule-based", action="store_true", help="Person_0 uses the rule-based seller instead of PPO")
+    parser.add_argument("--eval", action="store_true", help="Use the trained policy without exploring or learning")
+    parser.add_argument("--print-rate", type=float, default=None, help="Daily money printing rate, e.g. 0.1")
+    parser.add_argument("--wealth-tax", type=float, default=None, help="Daily wealth tax on large balances, e.g. 0.005")
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--run-name", default=None, help="Metrics go to runs/<run-name>/metrics.csv")
+    return parser.parse_args()
 
-    data_collections.all_people[0].save()
-    print("Network data saved")
 
-    io_utils.write_data_to_file()
-    print("Data written to files")
+def main():
+    args = parse_args()
+    if args.headless:
+        config.VISUALIZE_GRAPHS = False
+        config.KEYBOARD_CONTROLS = False
+    if args.rule_based:
+        config.AI_PERSON_EXISTS = False
+    if args.eval:
+        config.AI_TRAINING = False
+    if args.print_rate is not None:
+        constants.MONEY_PRINTING_RATE = args.print_rate
+    if args.wealth_tax is not None:
+        constants.WEALTH_TAX_RATE = args.wealth_tax
+    if args.seed is not None:
+        config.SEED = args.seed
+    constants.MAX_DAY = args.days
 
-    i += 1
-    read_from_file = True
+    metrics = None
+    if config.RECORD_METRICS:
+        run_name = args.run_name or time.strftime("%Y%m%d-%H%M%S")
+        metrics = MetricsWriter(os.path.join("runs", run_name, "metrics.csv"))
+
+    print("Starting simulation...")
+    i = 0
+    try:
+        while args.episodes == 0 or i < args.episodes:
+            episode(i, metrics)
+            print(f"Episode {i} finished")
+
+            if isinstance(data_collections.all_people[0], PersonAI) and config.AI_TRAINING:
+                data_collections.all_people[0].save()
+
+            io_utils.write_data_to_file()
+            i += 1
+    finally:
+        if metrics is not None:
+            metrics.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,11 @@
 import csv
 import random
-import keyboard
 import time
+
+try:
+    import keyboard
+except ImportError:  # keyboard needs root on Linux and is optional
+    keyboard = None
 
 import src.data_types.config as config
 import src.data_types.data_collections as data_collections
@@ -16,6 +20,15 @@ from src.data_types.person_ai_class import PersonAI
 
 
 def check_keyboard():
+    if keyboard is None or not config.KEYBOARD_CONTROLS:
+        return
+    try:
+        _read_keys()
+    except Exception:  # e.g. no permission to read the keyboard
+        config.KEYBOARD_CONTROLS = False
+
+
+def _read_keys():
     if keyboard.is_pressed("A"):
         config.WAIT_FOR_INPUT = False
     if keyboard.is_pressed("S"):
@@ -62,8 +75,9 @@ def read_people_from_file():
             else:
                 person = Person(row["name"], age_group, gender, country)
 
-            person.demandedServices = [(0, 0)] * constants.SERVICE_COUNT
+            person.service_demand_state = [(False, 0)] * constants.SERVICE_COUNT
             data_collections.all_people.append(person)
+            country.residents.append(person)
 
 
 def read_services_from_file():
@@ -79,7 +93,7 @@ def read_services_from_file():
                 price,
                 initial_supply=10,
                 seller=seller,
-                customer_type=consumer_type,
+                consumer_type=consumer_type,
             )
             data_collections.all_services.append(service)
 
