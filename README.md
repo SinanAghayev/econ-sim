@@ -72,6 +72,9 @@ Useful options:
 | `--eval` | Use the trained policy without exploring or learning |
 | `--print-rate 0.1` | Governments print 10% of the money supply per day |
 | `--wealth-tax 0.01` | 1% daily tax on balances above 3x the country average |
+| `--tariff 1.0` | Every import tax set to this rate (default: random 0-30%) |
+| `--transfer-share 0.5` | Share of government spending paid out to residents |
+| `--shock supply` / `--shock confidence` | Temporary shock (see `src/utils/shocks.py`; `--shock-day`, `--shock-length`, `--shock-strength`) |
 | `--seed N` | Reproducible world |
 | `--run-name NAME` | Daily metrics go to `runs/NAME/metrics.csv` |
 
@@ -97,6 +100,23 @@ Each run writes one row per day to `runs/<run-name>/metrics.csv`: units sold, ho
 - Printing 10% of the money supply per day: prices +239%. Printing 2% per day: prices barely move but sales grow about 6x, because businesses can expand without a capacity limit (a known simplification).
 - The old save-urge update (measured right after shopping) makes purchases fall from ~750 to under 20 a day while savings double.
 - PPO seller trained on 90 random 100-day economies (`python -m src.train_parallel`), then tested on 6 unseen worlds against the rule-based seller running the same 5 businesses: it earned more in 5 of 6, on average about 2x (46k vs 22k). It prices lower (15-50% above cost vs 35-80%) and sells up to 3x more units. The trained policy is included at `data/networks/ppo_agent.pt`.
+
+## Experiments (3 worlds: seeds 7, 11, 23; 150 days; compared with the baseline)
+
+| Rule change | Prices | Purchases | Gini (end) | Broke |
+|---|---|---|---|---|
+| Baseline | 0% | 0% | 0.66 | 1.3% |
+| Print 2% a day | +3% | x3.0 | 0.46 | 0.7% |
+| Print 10% a day | +236% | x71 | 0.18 | 0.0% |
+| No payments to residents | +2% | +2% | 0.67 | 1.4% |
+| All government spending to residents | -3% | -2% | 0.65 | 1.2% |
+| Wealth tax 1% a day | -1% | +1% | 0.65 | 1.4% |
+| Free trade (0% tariff) | -1% | +13% | 0.65 | 1.5% |
+| 100% tariff | -8% | -24% | 0.69 | 1.1% |
+| Supply shock (Country 0, days 50-80, costs x2) | +7% | -2% | 0.65 | 1.2% |
+| Confidence shock (days 50-80, save urge +0.3) | -5% | -15% | 0.67 | 1.4% |
+
+Prices: final price level vs baseline. Purchases: average daily purchases (days 20-150) vs baseline. Notable details: during the confidence shock purchases fall ~75% and households hold ~60% more money; after the supply shock, Country 0 prices stay ~80% higher for weeks (prices rise fast, fall slowly).
 
 ## Learning Outcomes
 
