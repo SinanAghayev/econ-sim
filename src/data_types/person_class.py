@@ -70,6 +70,10 @@ class Person(object):
         self.previous_balance = self.balance
         self.try_buying()
 
+    def urge(self) -> float:
+        """Save urge used for decisions, including any confidence shock."""
+        return min(0.95, self.save_urge + constants.SAVE_URGE_SHOCK)
+
     def local_price(self, service: Service) -> float:
         """Price of a service in this person's currency, import tax included."""
         price_in_local_currency = (
@@ -127,16 +131,16 @@ class Person(object):
         # If preferred the service for 3 consecutive days, then it is demanded.
         if (
             not is_demanding
-            and preference > self.save_urge
-            and price_in_local < self.balance * (1 - self.save_urge)
+            and preference > self.urge()
+            and price_in_local < self.balance * (1 - self.urge())
             and wait_days > 3
         ):
             service.demand += 1
             self.service_demand_state[service.id] = (True, 0)
 
         elif (
-            preference < self.save_urge  # Would rather save money than buy
-            or price_in_local > self.balance * (1 - self.save_urge)  # Can't afford it
+            preference < self.urge()  # Would rather save money than buy
+            or price_in_local > self.balance * (1 - self.urge())  # Can't afford it
         ) and is_demanding:
             service.demand -= 1
             self.service_demand_state[service.id] = (False, 0)
@@ -161,14 +165,14 @@ class Person(object):
         budget = (
             max(0.0, self.balance)
             * constants.DAILY_SPEND_SHARE
-            * (1 - self.save_urge)
+            * (1 - self.urge())
         )
         big_purchase_allowed = True
 
         candidates = [
             service
             for service, preference in self.service_preferences.items()
-            if preference >= self.save_urge and service.supply >= 1
+            if preference >= self.urge() and service.supply >= 1
         ]
         candidates.sort(key=lambda s: self.service_preferences[s], reverse=True)
 
@@ -179,7 +183,7 @@ class Person(object):
             if spent > 0:
                 budget -= spent
             elif big_purchase_allowed:
-                spent = self.buy(service, max(0.0, self.balance) * (1 - self.save_urge))
+                spent = self.buy(service, max(0.0, self.balance) * (1 - self.urge()))
                 if spent > 0:
                     big_purchase_allowed = False
                     budget = min(budget, max(0.0, self.balance) * constants.DAILY_SPEND_SHARE)

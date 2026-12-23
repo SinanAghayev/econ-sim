@@ -158,7 +158,9 @@ class Country(object):
             if service.origin_country is self:
                 self.import_taxes[service] = 0.0
             else:
-                self.import_taxes[service] = random.uniform(0, 0.3)
+                self.import_taxes[service] = random.uniform(
+                    constants.IMPORT_TAX_MIN, constants.IMPORT_TAX_MAX
+                )
 
     def calculate_inflation(self):
         """

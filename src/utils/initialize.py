@@ -28,6 +28,9 @@ def start():
             pass
 
     Service.services_bought_total = 0
+    import src.utils.shocks as shocks
+
+    shocks.reset()
     data_collections.all_currencies.clear()
     data_collections.all_countries.clear()
     data_collections.all_people.clear()

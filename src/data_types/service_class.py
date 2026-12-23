@@ -49,6 +49,7 @@ class Service(object):
     # Class attributes
     services_bought_total: int = 0
     service_id: int = 0
+    cross_border_sold_today: int = 0
 
     # Instance attributes
     id: int
@@ -239,6 +240,7 @@ class Service(object):
 
         if buyer_country is not None and buyer_country is not self.origin_country:
             self.origin_country.exports += self.price
+            Service.cross_border_sold_today += 1
         self.origin_country.gdp += self.price
 
         self.supply -= 1

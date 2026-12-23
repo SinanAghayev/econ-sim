@@ -96,6 +96,12 @@ def parse_args():
     parser.add_argument("--eval", action="store_true", help="Use the trained policy without exploring or learning")
     parser.add_argument("--print-rate", type=float, default=None, help="Daily money printing rate, e.g. 0.1")
     parser.add_argument("--wealth-tax", type=float, default=None, help="Daily wealth tax on large balances, e.g. 0.005")
+    parser.add_argument("--tariff", type=float, default=None, help="Set every import tax to this rate, e.g. 0.5")
+    parser.add_argument("--transfer-share", type=float, default=None, help="Share of government spending paid out to residents (0..1)")
+    parser.add_argument("--shock", choices=["supply", "confidence"], default=None, help="Apply a temporary shock")
+    parser.add_argument("--shock-day", type=int, default=None)
+    parser.add_argument("--shock-length", type=int, default=None)
+    parser.add_argument("--shock-strength", type=float, default=None)
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--run-name", default=None, help="Metrics go to runs/<run-name>/metrics.csv")
     return parser.parse_args()
@@ -114,6 +120,17 @@ def main():
         constants.MONEY_PRINTING_RATE = args.print_rate
     if args.wealth_tax is not None:
         constants.WEALTH_TAX_RATE = args.wealth_tax
+    if args.tariff is not None:
+        constants.IMPORT_TAX_MIN = constants.IMPORT_TAX_MAX = args.tariff
+    if args.transfer_share is not None:
+        constants.GOVERNMENT_TRANSFER_SHARE = args.transfer_share
+    if args.shock is not None:
+        constants.SHOCK = args.shock
+        if args.shock == "confidence" and args.shock_strength is None:
+            constants.SHOCK_STRENGTH = 0.3
+    for name in ("shock_day", "shock_length", "shock_strength"):
+        if getattr(args, name) is not None:
+            setattr(constants, name.upper(), getattr(args, name))
     if args.seed is not None:
         config.SEED = args.seed
     constants.MAX_DAY = args.days

@@ -2,6 +2,8 @@ import src.data_types.constants as constants
 import src.data_types.data_collections as data_collections
 
 from src.data_types.person_ai_class import PersonAI
+from src.data_types.service_class import Service
+import src.utils.shocks as shocks
 
 day = 0
 
@@ -31,6 +33,8 @@ def begin_day(d):
     global day
     day = d
     constants.day = d
+    Service.cross_border_sold_today = 0
+    shocks.apply(d)
     for service in data_collections.all_services:
         service.previous_price = service.price
         service.previous_revenue = service.revenue

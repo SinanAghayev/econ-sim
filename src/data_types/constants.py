@@ -35,6 +35,8 @@ TARGET_SELL_THROUGH = 0.4  # Rule-based sellers raise prices when they sell more
 DAILY_SPEND_SHARE = 0.2  # A person spends at most this share of balance (times 1 - save urge) per day
 
 # --- Government ---------------------------------------------------------------
+IMPORT_TAX_MIN = 0.0  # Each country taxes each foreign service at a random rate in [MIN, MAX]
+IMPORT_TAX_MAX = 0.3
 SALES_TAX_RATE = 0.10  # Share of every sale paid to the seller's government
 GOVERNMENT_SPEND_SHARE = 0.05  # Share of the treasury a government spends per day
 GOVERNMENT_TRANSFER_SHARE = 0.5  # Part of that spending paid out equally to residents (benefits)
@@ -44,6 +46,14 @@ WEALTH_TAX_THRESHOLD = 3.0
 # Daily growth of a currency's money supply, paid to that country's treasury.
 # The original model used 0.10 (10% per day), which caused runaway money growth.
 MONEY_PRINTING_RATE = 0.0
+
+# --- Shocks (see src/utils/shocks.py) ----------------------------------------
+SHOCK = None  # None, "supply" or "confidence"
+SHOCK_DAY = 50  # First day of the shock
+SHOCK_LENGTH = 30  # How many days it lasts
+SHOCK_COUNTRY = 0  # Supply shock: country whose production gets more expensive
+SHOCK_STRENGTH = 2.0  # Supply: cost multiplier. Confidence: added to everyone's save urge (use e.g. 0.3)
+SAVE_URGE_SHOCK = 0.0  # Set by the confidence shock while it lasts
 
 MAX_DAY = 100  # Number of days in one episode
 INTERVAL = 1  # Number of days between each update
